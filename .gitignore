@@ -17,3 +17,9 @@ dist/apk/
 temp/*.js
 temp/*.txt
 temp/*.png
+
+# flutter build artifacts
+apps/**/build/
+apps/**/.gradle/
+apps/**/.dart_tool/
+apps/**/*.iml

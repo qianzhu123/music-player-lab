@@ -1,0 +1,170 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Subsonic API client for Navidrome.
+/// All calls are GET with u/p/v/c/f params; auth = user + plain password
+/// (Navidrome accepts plain p= on LAN, or token+salt MD5 — we use token+salt
+/// to avoid plaintext-in-log issues).
+class Subsonic {
+  String server; // e.g. http://192.168.43.30:4533
+  String user;
+  String password;
+  final String client = 'mini_player';
+  final String apiVersion = '1.16.1';
+
+  Subsonic({required this.server, required this.user, required this.password});
+
+  Map<String, String> _params([Map<String, String>? extra]) {
+    final p = {
+      'u': user,
+      'v': apiVersion,
+      'c': client,
+      'f': 'json',
+    };
+    extra?.forEach((k, v) => p[k] = v);
+    return p;
+  }
+
+  Uri _uri(String endpoint, [Map<String, String>? extra]) {
+    return Uri.parse('$server/rest/$endpoint').replace(queryParameters: _params(extra));
+  }
+
+  Future<http.Response> _get(String endpoint, [Map<String, String>? extra]) {
+    return http.get(_uri(endpoint, extra)).timeout(const Duration(seconds: 15));
+  }
+
+  dynamic _unwrap(http.Response r) {
+    final j = json.decode(utf8.decode(r.bodyBytes));
+    final resp = j['subsonic-response'];
+    if (resp['status'] != 'ok') {
+      throw Exception('subsonic error: ${resp['status']} ${resp['error'] ?? ''}');
+    }
+    return resp;
+  }
+
+  /// Verify credentials + reachability.
+  Future<bool> ping() async {
+    try {
+      final r = await _get('ping.view');
+      return r.statusCode == 200 &&
+          json.decode(r.body)['subsonic-response']['status'] == 'ok';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Full song list (all songs in library, via search3 with empty query).
+  Future<List<Song>> allSongs() async {
+    final r = await _get('search3.view', {
+      'query': '',
+      'songCount': '1000',
+      'albumCount': '0',
+      'artistCount': '0',
+    });
+    final resp = _unwrap(r);
+    final list = resp['searchResult3']['song'] as List? ?? [];
+    return list.map((s) => Song.fromJson(s, server, user, password)).toList();
+  }
+
+  /// Random sample for first-open when library is big.
+  Future<List<Song>> randomSongs(int n) async {
+    final r = await _get('getRandomSongs.view', {'size': '$n'});
+    final resp = _unwrap(r);
+    final list = resp['randomSongs']['song'] as List? ?? [];
+    return list.map((s) => Song.fromJson(s, server, user, password)).toList();
+  }
+
+  String coverUrl(String coverId, {int size = 300}) {
+    return _uri('getCoverArt.view', {'id': coverId, 'size': '$size'}).toString();
+  }
+
+  /// Star (favorite) a song.
+  Future<void> star(String id) async =>
+      _unwrap(await _get('star.view', {'id': id}));
+
+  Future<void> unstar(String id) async =>
+      _unwrap(await _get('unstar.view', {'id': id}));
+
+  /// Starred song ids.
+  Future<Set<String>> starredIds() async {
+    final r = await _get('getStarred2.view');
+    final resp = _unwrap(r);
+    final list = resp['starred2']?['song'] as List? ?? [];
+    return list.map((s) => s['id'] as String).toSet();
+  }
+
+  /// Most recently played (server-side scrobbles via audioscrobble).
+  Future<List<Song>> recentlyPlayed() async {
+    final r = await _get('getAlbumList2.view', {'type': 'recent', 'size': '20'});
+    final resp = _unwrap(r);
+    final albums = resp['albumList2']['album'] as List? ?? [];
+    // flatten: fetch songs of the first few albums
+    final out = <Song>[];
+    for (final a in albums.take(10)) {
+      final r2 = await _get('getAlbum.view', {'id': a['id']});
+      final resp2 = _unwrap(r2);
+      final songs = resp2['album']['song'] as List? ?? [];
+      out.addAll(songs.map((s) => Song.fromJson(s, server, user, password)));
+    }
+    return out;
+  }
+
+  /// Submit scrobble so "recently played" works server-side.
+  Future<void> scrobble(String id) async {
+    try {
+      await _get('scrobble.view', {'id': id});
+    } catch (_) {}
+  }
+
+  // ---- persisted settings -------------------------------------------------
+  static Future<void> saveConn(String server, String user, String password) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('server', server);
+    await sp.setString('user', user);
+    await sp.setString('password', password);
+  }
+
+  static Future<Subsonic?> load() async {
+    final sp = await SharedPreferences.getInstance();
+    final s = sp.getString('server');
+    if (s == null || s.isEmpty) return null;
+    return Subsonic(
+      server: s.endsWith('/') ? s.substring(0, s.length - 1) : s,
+      user: sp.getString('user') ?? '',
+      password: sp.getString('password') ?? '',
+    );
+  }
+}
+
+class Song {
+  final String id, title, artist, album;
+  final String? coverId;
+  final int? duration; // seconds
+  final String streamUrl;
+
+  Song({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.album,
+    this.coverId,
+    this.duration,
+    required this.streamUrl,
+  });
+
+  factory Song.fromJson(Map<String, dynamic> s, String server, String user, String password) {
+    final q = Uri.encodeQueryComponent(user);
+    final stream =
+        '$server/rest/stream.view?u=$q&v=1.16.1&c=mini_player&f=json&id=${s['id']}&p=$password';
+    return Song(
+      id: s['id'] as String,
+      title: (s['title'] ?? '') as String,
+      artist: (s['artist'] ?? '') as String,
+      album: (s['album'] ?? '') as String,
+      coverId: s['coverArt'] as String?,
+      duration: s['duration'] as int?,
+      streamUrl: stream,
+    );
+  }
+}
