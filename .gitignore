@@ -13,3 +13,7 @@ vendor/navidrome/plugins/
 vendor/navidrome/*.log
 vendor/navidrome/navidrome.exe
 dist/apk/
+.env
+temp/*.js
+temp/*.txt
+temp/*.png

@@ -45,17 +45,27 @@ def qr_check(key: str) -> dict:
 
 
 PAGE = """<!doctype html><meta charset="utf-8"><title>网易云扫码登录</title>
-<meta http-equiv="refresh" content="30">
+<script>
+// Poll state; auto-reload page when server rotated the QR (msg changes to refreshed)
+let last = '';
+setInterval(async () => {
+  try {
+    const j = await (await fetch('/state')).json();
+    document.getElementById('st').textContent = j.msg;
+    if (j.status === 'done') { document.body.innerHTML = '<h2>✅ 登录成功，可以关闭本页</h2>'; clearInterval(this); }
+    if (j.msg !== last && last && j.msg.includes('刷新')) location.reload();
+    last = j.msg;
+  } catch (e) {}
+}, 2000);
+</script>
+</head>
 <body style="font-family:sans-serif;text-align:center;padding-top:48px;background:#fafafa">
 <h2>用网易云音乐 App 扫码</h2>
-<img src="/qr.png" width="240" style="border:1px solid #ddd;background:#fff;padding:12px;border-radius:8px">
-<p>{MSG}</p>
-<p style="color:#888;font-size:12px">页面每 30 秒自动刷新换新码；扫码后此页会显示登录成功</p>
+<img id="qr" src="/qr.png" width="240" style="border:1px solid #ddd;background:#fff;padding:12px;border-radius:8px">
+<p id="st">{MSG}</p>
+<p style="color:#888;font-size:12px">如提示过期，等 2 秒页面会自动换新码，无需手动刷新</p>
 <script>
-setTimeout(function(){ fetch('/state').then(r=>r.json()).then(j=>{
-  if(j.status==='done'){ document.body.innerHTML='<h2>✅ 登录成功，可以关闭本页</h2>'; }
-  else { document.querySelector('p').textContent = j.msg; }
-});},1000);
+// if server rotated the key, /qr.png content changes; force image reload on msg '刷新'
 </script>"""
 
 
@@ -75,10 +85,15 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path == "/state":
             self._send(200, json.dumps({k: _state[k] for k in ("status", "msg")}).encode(), "application/json")
         elif self.path == "/qr.png":
+            # no-cache so the browser always re-fetches the current key's QR
             img = qrcode.make(_state["qr_data"])
             buf = io.BytesIO()
             img.save(buf, format="PNG")
-            self._send(200, buf.getvalue(), "image/png")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(buf.getvalue())
         else:
             self._send(404, b"{}", "application/json")
 
@@ -105,6 +120,9 @@ def poll_loop():
                     print("login ok, MUSIC_U saved to .env")
                     return
                 _state["msg"] = "登录成功但未取到 MUSIC_U"
+                print("803 without MUSIC_U:", json.dumps(d, ensure_ascii=False)[:300])
+            if code not in (801, 802, 803):
+                print("poll code", code, d.get("message", ""))
         except Exception as e:
             _state["msg"] = f"poll error: {e}"
         time.sleep(1.5)

@@ -60,10 +60,10 @@ def netease_meta(song_id: int | str) -> dict:
 
 
 def netease_url(song_id: int | str, br: int = 320000, cookie: str = "") -> tuple[str | None, str]:
-    """Resolve stream URL. Returns (url, ext)."""
+    """Resolve stream URL. Returns (url, ext). cookie = bare MUSIC_U value."""
     headers = dict(HEADERS)
     if cookie:
-        headers["Cookie"] = cookie
+        headers["Cookie"] = cookie if cookie.startswith("MUSIC_U=") else f"MUSIC_U={cookie}"
     body = urllib.parse.urlencode({"ids": f"[{song_id}]", "br": str(br)}).encode()
     req = urllib.request.Request(
         "https://music.163.com/api/song/enhance/player/url", data=body, headers=headers

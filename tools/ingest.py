@@ -151,6 +151,7 @@ def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "") -> Pat
     tone = prov["default_tone"]
     url = prov["listen"](pick["id"], pick.get("contentId", ""), tone)
     if not url:
+        print(f"  no stream url (id={pick['id']})")
         return None
     meta = prov["meta"](pick)
     title = sanitize(meta.get("title") or pick["title"])
