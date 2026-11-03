@@ -1,0 +1,6 @@
+MusicFolder = "D:/Music"
+Port = "4533"
+Address = "127.0.0.1"
+Scanner.ScheduleMinutes = 0
+EnableInsightsCollector = false
+DevAutoCreateAdminPassword = "admin123"

@@ -6,3 +6,9 @@ temp/video.mp4
 temp/*.html
 temp/router_data.json
 temp/play_url.txt
+vendor/navidrome/navidrome.db*
+vendor/navidrome/cache/
+vendor/navidrome/artwork/
+vendor/navidrome/plugins/
+vendor/navidrome/*.log
+vendor/navidrome/navidrome.exe

@@ -17,6 +17,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+from tagger import write_tags
+
 UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
 
@@ -153,6 +156,11 @@ def cmd_download(args):
             dest.with_suffix(".lrc").write_bytes(lrc)
         except Exception as e:
             print(f"lyric fetch failed: {e}")
+    # embed tags into the audio file (artist/album/cover/lyrics)
+    try:
+        write_tags(dest, meta)
+    except Exception as e:
+        print(f"tag embedding failed: {e}")
     print(f"saved: {dest} ({size} bytes)")
 
 
