@@ -102,7 +102,7 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final server = TextEditingController(text: 'http://192.168.43.30:4533');
   final user = TextEditingController(text: 'admin');
-  final password = TextEditingController(text: '');
+  final password = TextEditingController(text: 'admin123');
   String? err;
   bool busy = false;
 
