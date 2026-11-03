@@ -1,0 +1,4 @@
+library/
+temp/*.mp3
+__pycache__/
+*.pyc
