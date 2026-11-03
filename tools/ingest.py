@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from tagger import write_tags
+from provider_netease import netease_search, netease_meta, netease_url, netease_lyric
 
 UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
@@ -71,6 +74,8 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
 
 
 def migu_meta(copyright_id: str) -> dict:
+    if isinstance(copyright_id, dict):  # batch passes the pick dict
+        copyright_id = copyright_id["id"]
     url = (
         "https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do"
         f"?needSimple=00&resourceType=2&copyrightId={copyright_id}"
@@ -117,6 +122,66 @@ PROVIDERS = {
 }
 
 
+def _netease_listen(song_id, _content_id, _tone, cookie: str = ""):
+    url, _ext = netease_url(song_id, 320000, cookie)
+    return url
+
+
+def _netease_download_meta(pick: dict) -> dict:
+    meta = netease_meta(pick["id"])
+    lrc = netease_lyric(pick["id"])
+    if lrc:
+        meta["_lrc_text"] = lrc
+    return meta
+
+
+NETEASE_COOKIE = os.environ.get("NETEASE_COOKIE", "")
+
+PROVIDERS["netease"] = {
+    "search": netease_search,
+    "meta": _netease_download_meta,
+    "listen": lambda sid, cid, tone: _netease_listen(sid, cid, tone, NETEASE_COOKIE),
+    "default_tone": "standard",
+    "ext_map": {"standard": "mp3"},  # actual ext comes from URL; overridden below
+}
+
+
+def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "") -> Path | None:
+    """Download a single picked song with tags. Returns dest path or None."""
+    tone = prov["default_tone"]
+    url = prov["listen"](pick["id"], pick.get("contentId", ""), tone)
+    if not url:
+        return None
+    meta = prov["meta"](pick)
+    title = sanitize(meta.get("title") or pick["title"])
+    artist = sanitize(meta.get("artist") or pick["artist"])
+    ext = url.rsplit(".", 1)[-1].split("?")[0]
+    if len(ext) > 5 or not ext.isalnum():
+        ext = "mp3"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / f"{artist} - {title}.{ext}"
+    if dest.exists():
+        print(f"  skip (exists): {dest.name}")
+        return dest
+    size = http_download(url, dest)
+    # lyrics: lrc text (netease) or lrc url (migu)
+    lrc_text = meta.pop("_lrc_text", "")
+    if not lrc_text and meta.get("lrc_url"):
+        try:
+            req = urllib.request.Request(meta["lrc_url"], headers={"User-Agent": UA_MOBILE})
+            lrc_text = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
+        except Exception as e:
+            print(f"  lyric fetch failed: {e}")
+    if lrc_text:
+        dest.with_suffix(".lrc").write_text(lrc_text, encoding="utf-8")
+    try:
+        write_tags(dest, meta)
+    except Exception as e:
+        print(f"  tag embedding failed: {e}")
+    print(f"  saved: {dest.name} ({size} bytes)")
+    return dest
+
+
 def cmd_search(args):
     prov = PROVIDERS[args.source]
     results = prov["search"](args.keyword, args.limit)
@@ -132,36 +197,69 @@ def cmd_download(args):
     if not results:
         print("no results"); return
     pick = results[args.index - 1] if args.index else _pick_interactive(results)
-    meta = prov["meta"](pick["id"])
-    tone = prov["default_tone"]
-    url = prov["listen"](pick["id"], pick["contentId"], tone)
-    if not url:
-        print(f"no stream for tone {tone} (login required for higher quality)"); return
-    title = sanitize(meta.get("title") or pick["title"])
-    artist = sanitize(meta.get("artist") or pick["artist"])
-    ext = prov["ext_map"].get(tone, "mp3")
-    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    dest = out / f"{artist} - {title}.{ext}"
-    size = http_download(url, dest)
-    # sidecar metadata
-    (out / f"{artist} - {title}.json").write_text(
-        json.dumps({**pick, **meta, "tone": tone, "bytes": size}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    # lyrics
-    if meta.get("lrc_url"):
-        try:
-            req = urllib.request.Request(meta["lrc_url"], headers={"User-Agent": UA_MOBILE})
-            lrc = urllib.request.urlopen(req, timeout=20).read()
-            dest.with_suffix(".lrc").write_bytes(lrc)
-        except Exception as e:
-            print(f"lyric fetch failed: {e}")
-    # embed tags into the audio file (artist/album/cover/lyrics)
-    try:
-        write_tags(dest, meta)
-    except Exception as e:
-        print(f"tag embedding failed: {e}")
-    print(f"saved: {dest} ({size} bytes)")
+    dest = download_one(pick, prov, Path(args.out))
+    if not dest:
+        print(f"no stream for tone {prov['default_tone']} (login required for higher quality)")
+
+
+def cmd_batch(args):
+    """Batch download: read a JSON list of {title, artist} (playlist dump) and
+    try each provider until one succeeds. Skips existing files."""
+    items = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ok, miss = 0, []
+    for i, item in enumerate(items, 1):
+        title = item.get("title", "")
+        artist = item.get("artist", "").split("/")[0]
+        kw = f"{title} {artist}".strip()
+        print(f"[{i}/{len(items)}] {kw}")
+        done = False
+        for source in args.sources.split(","):
+            prov = PROVIDERS.get(source.strip())
+            if not prov:
+                continue
+            try:
+                results = prov["search"](kw, args.top)
+            except Exception as e:
+                print(f"  {source} search error: {e}")
+                time.sleep(2)
+                continue
+            # prefer exact title match; require artist overlap so covers are rejected
+            want_artist = re.sub(r"\s+", "", artist.lower())
+            for pick in results[: args.top]:
+                pt = re.sub(r"\s+", "", pick["title"].lower())
+                tt = re.sub(r"\s+", "", title.lower())
+                if not (pt == tt or tt in pt):
+                    continue
+                pa = re.sub(r"\s+", "", pick.get("artist", "").lower()).replace(",", "/")
+                want_variants = [want_artist] + want_artist.split("/")
+                got_variants = [x for x in pa.split("/") if x]
+                if not any(w in pa or g in want_artist for w in want_variants for g in got_variants):
+                    continue
+                try:
+                    dest = download_one(pick, prov, out_dir)
+                    if dest:
+                        done = True
+                        break
+                except Exception as e:
+                    print(f"  {source} download error: {e}")
+            if done:
+                break
+            time.sleep(1)
+        if done:
+            ok += 1
+        else:
+            miss.append(kw)
+        time.sleep(args.delay)
+    print(f"\ndone: {ok}/{len(items)} downloaded")
+    if miss:
+        print("missed:")
+        for m in miss:
+            print("  -", m)
+        Path(args.out, "_missed.json").write_text(
+            json.dumps(miss, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
 
 
 def _pick_interactive(results):
@@ -172,6 +270,9 @@ def _pick_interactive(results):
 
 
 def main():
+    # Windows console is GBK by default; force UTF-8 so CJK/emoji titles never crash
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     p1 = sub.add_parser("search")
@@ -181,6 +282,13 @@ def main():
     p2.add_argument("keyword"); p2.add_argument("--source", default="migu")
     p2.add_argument("--out", default="./library"); p2.add_argument("--index", type=int, default=0)
     p2.set_defaults(fn=cmd_download)
+    p3 = sub.add_parser("batch")
+    p3.add_argument("file", help="JSON file with [{title, artist}, ...]")
+    p3.add_argument("--out", default="D:/Music")
+    p3.add_argument("--sources", default="netease,migu", help="comma-separated provider order")
+    p3.add_argument("--top", type=int, default=3, help="top-N search candidates to try")
+    p3.add_argument("--delay", type=float, default=1.5, help="seconds between songs")
+    p3.set_defaults(fn=cmd_batch)
     args = ap.parse_args()
     args.fn(args)
 

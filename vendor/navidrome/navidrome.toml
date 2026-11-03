@@ -1,4 +1,4 @@
-MusicFolder = "D:/Music"
+MusicFolder = "D:/code/myweb/music-player-lab/library"
 Port = "4533"
 Address = "0.0.0.0"
 Scanner.ScheduleMinutes = 0
