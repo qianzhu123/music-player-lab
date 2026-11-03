@@ -2,3 +2,7 @@ library/
 temp/*.mp3
 __pycache__/
 *.pyc
+temp/video.mp4
+temp/*.html
+temp/router_data.json
+temp/play_url.txt
