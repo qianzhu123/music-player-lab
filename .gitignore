@@ -23,3 +23,4 @@ apps/**/build/
 apps/**/.gradle/
 apps/**/.dart_tool/
 apps/**/*.iml
+temp/updater_server.log
