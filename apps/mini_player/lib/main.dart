@@ -116,12 +116,13 @@ class _LoginPageState extends State<LoginPage> {
       user: user.text.trim(),
       password: password.text,
     );
-    if (await c.ping()) {
+    try {
+      await c.pingChecked();
       await Subsonic.saveConn(c.server, c.user, c.password);
       widget.onOk(c);
-    } else {
+    } catch (e) {
       setState(() {
-        err = '连不上：检查地址/账号/同一 WiFi';
+        err = e.toString().replaceFirst('Exception: ', '');
         busy = false;
       });
     }

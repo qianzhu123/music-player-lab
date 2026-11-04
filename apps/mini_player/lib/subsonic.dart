@@ -43,12 +43,44 @@ class Subsonic {
     return resp;
   }
 
-  /// Verify credentials + reachability.
+  /// Verify credentials + reachability. Throws with a human-readable reason
+  /// so the login page can show which part is wrong.
+  Future<void> pingChecked() async {
+    final Uri uri;
+    try {
+      uri = _uri('ping.view');
+    } catch (_) {
+      throw Exception('地址格式不对（应以 http:// 开头）');
+    }
+    http.Response r;
+    try {
+      r = await _get('ping.view').timeout(const Duration(seconds: 8));
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Cleartext') || msg.contains('cleartext')) {
+        throw Exception('APP 禁止明文 HTTP（需重新打包）');
+      }
+      throw Exception('服务器连不上：$server 不通（检查电脑 IP 和 Navidrome 是否在跑）');
+    }
+    if (r.statusCode != 200) {
+      throw Exception('服务器返回异常 HTTP ${r.statusCode}');
+    }
+    final j = json.decode(r.body)['subsonic-response'];
+    if (j['status'] != 'ok') {
+      final err = j['error'];
+      final code = err is Map ? err['code'] : null;
+      if (code == 40) {
+        throw Exception('用户名或密码错误');
+      }
+      throw Exception('服务端拒绝：${err is Map ? err['message'] : j['status']}');
+    }
+  }
+
+  /// Legacy boolean ping (used after login for silent checks).
   Future<bool> ping() async {
     try {
-      final r = await _get('ping.view');
-      return r.statusCode == 200 &&
-          json.decode(r.body)['subsonic-response']['status'] == 'ok';
+      await pingChecked();
+      return true;
     } catch (_) {
       return false;
     }
