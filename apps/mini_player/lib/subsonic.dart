@@ -18,6 +18,7 @@ class Subsonic {
   Map<String, String> _params([Map<String, String>? extra]) {
     final p = {
       'u': user,
+      'p': password, // plain-p auth (Navidrome accepts on LAN)
       'v': apiVersion,
       'c': client,
       'f': 'json',
