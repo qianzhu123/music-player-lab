@@ -112,6 +112,13 @@ class Subsonic {
     return _uri('getCoverArt.view', {'id': coverId, 'size': '$size'}).toString();
   }
 
+  /// Build the stream URL for an arbitrary song id (used by recycled songs
+  /// whose metadata is stored locally).
+  String streamUrlFor(String songId) {
+    final q = Uri.encodeQueryComponent(user);
+    return '$server/rest/stream.view?u=$q&v=1.16.1&c=mini_player&f=json&id=$songId&p=$password';
+  }
+
   /// Star (favorite) a song.
   Future<void> star(String id) async =>
       _unwrap(await _get('star.view', {'id': id}));

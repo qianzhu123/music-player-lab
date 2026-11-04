@@ -1,10 +1,11 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'list_store.dart';
 import 'player_bar.dart';
 import 'subsonic.dart';
 
-/// 首页：全部歌曲列表，点击立即播放。
+/// 首页：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
 class HomePage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -25,8 +26,60 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
+    await ListStore.purgeExpired();
     final s = await widget.client.allSongs();
-    if (mounted) setState(() => songs = s);
+    final hidden = await ListStore.hiddenIds();
+    final order = await ListStore.customOrder();
+    // hide trashed, then apply saved custom order
+    final visible = s.where((x) => !hidden.contains(x.id)).toList();
+    visible.sort((a, b) {
+      final ia = order.indexOf(a.id), ib = order.indexOf(b.id);
+      if (ia == -1 && ib == -1) return 0;
+      if (ia == -1) return 1; // unknown ids sink to the end
+      if (ib == -1) return -1;
+      return ia.compareTo(ib);
+    });
+    if (mounted) setState(() => songs = visible);
+  }
+
+  void _reorder(int oldI, int newI) {
+    final list = (songs ?? []).toList();
+    // ReorderableListView adjusts newI when dragging down; normalize:
+    if (newI > oldI) newI -= 1;
+    final song = list.removeAt(oldI);
+    list.insert(newI, song);
+    setState(() => songs = list);
+    ListStore.saveOrder(list.map((s) => s.id).toList());
+  }
+
+  void _deleteSong(int i) {
+    final list = (songs ?? []).toList();
+    final song = list[i];
+    final idsInOrder = list.map((s) => s.id).toList();
+    setState(() => list.removeAt(i));
+    setState(() => songs = list);
+    ListStore.moveToTrash([
+      TrashItem(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        coverId: song.coverId,
+        duration: song.duration,
+        deletedAtMs: DateTime.now().millisecondsSinceEpoch,
+        order: i,
+      )
+    ], idsInOrder);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('已删除「${song.title}」，30 天内可在「我的」中恢复'),
+      action: SnackBarAction(
+        label: '撤销',
+        onPressed: () async {
+          await ListStore.restoreFromTrash(song.id);
+          if (mounted) _load();
+        },
+      ),
+    ));
   }
 
   @override
@@ -66,18 +119,47 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 Expanded(
-                  child: ListView.builder(
+                  child: ReorderableListView.builder(
                     itemCount: list.length,
-                    itemBuilder: (context, i) => SongTile(
-                      song: list[i],
-                      client: widget.client,
-                      onTap: () {
-                        widget.handler.playNow(list, i);
-                        Navigator.of(context).push(
-                          MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
-                        );
-                      },
+                    onReorder: _reorder,
+                    proxyDecorator: (child, index, anim) => ScaleTransition(
+                      scale: Tween(begin: 1.0, end: 1.05).animate(anim),
+                      child: Material(
+                        elevation: 3,
+                        borderRadius: BorderRadius.circular(8),
+                        child: child,
+                      ),
                     ),
+                    itemBuilder: (context, i) {
+                      final key = ValueKey(list[i].id);
+                      return Dismissible(
+                        key: key,
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 24),
+                          color: Colors.redAccent,
+                          child:
+                              const Icon(Icons.delete, color: Colors.white),
+                        ),
+                        confirmDismiss: (_) async {
+                          //滑动松手即删 + 提供撤销（比弹确认框顺手）
+                          return true;
+                        },
+                        onDismissed: (_) => _deleteSong(i),
+                        child: SongTile(
+                          song: list[i],
+                          client: widget.client,
+                          onTap: () {
+                            widget.handler.playNow(list, i);
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                  builder: (_) => const PlayerBarHolder()),
+                            );
+                          },
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -96,6 +178,7 @@ class SongTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
+      key: ValueKey('tile_${song.id}'),
       leading: song.coverId != null
           ? ClipRRect(
               borderRadius: BorderRadius.circular(6),
@@ -112,6 +195,7 @@ class SongTile extends StatelessWidget {
       subtitle: Text(song.artist,
           maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+      trailing: const Icon(Icons.drag_handle, size: 18, color: Colors.grey),
       onTap: onTap,
     );
   }
