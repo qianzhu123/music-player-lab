@@ -1,9 +1,11 @@
 import 'package:audio_service/audio_service.dart' as asvc;
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'subsonic.dart';
 
-/// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲控制。
-/// 底部 mini 播放条常驻首页列表之上。
+/// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
+/// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
   const PlayerBarHolder({super.key});
 
@@ -36,15 +38,7 @@ class _PlayerFullState extends State<PlayerFull> {
               leading: BackButton(color: Colors.white),
             ),
             const Spacer(),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Container(
-                width: 260,
-                height: 260,
-                color: Colors.grey.shade900,
-                child: const Icon(Icons.album, size: 80, color: Colors.grey),
-              ),
-            ),
+            _BigCover(item: item),
             const SizedBox(height: 24),
             Text(item?.title ?? '',
                 style: const TextStyle(
@@ -71,10 +65,68 @@ class _PlayerFullState extends State<PlayerFull> {
                     icon: const Icon(Icons.skip_next)),
               ],
             ),
-            const SizedBox(height: 24),
+            // 播放模式：顺序 → 随机 → 单曲循环（循环点按切换）
+            const _ModeButton(),
+            const SizedBox(height: 16),
           ],
         );
       },
+    );
+  }
+}
+
+/// 播放页大封面：有 artUri 用网络封面，否则占位唱片图标。
+class _BigCover extends StatelessWidget {
+  final asvc.MediaItem? item;
+  const _BigCover({this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = item?.artUri;
+    final child = uri != null
+        ? CachedNetworkImage(
+            imageUrl: uri.toString(),
+            width: 260,
+            height: 260,
+            fit: BoxFit.cover,
+            errorWidget: (_, __, ___) => const Icon(Icons.album,
+                size: 80, color: Colors.grey),
+          )
+        : const Icon(Icons.album, size: 80, color: Colors.grey);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Container(width: 260, height: 260, color: Colors.grey.shade900, child: child),
+    );
+  }
+}
+
+/// 播放模式切换按钮（顺序/随机/单曲循环）。
+class _ModeButton extends StatelessWidget {
+  const _ModeButton();
+
+  static const _icons = {
+    PlayMode.sequence: Icons.repeat,
+    PlayMode.shuffle: Icons.shuffle,
+    PlayMode.repeatOne: Icons.repeat_one,
+  };
+  static const _labels = {
+    PlayMode.sequence: '顺序播放',
+    PlayMode.shuffle: '随机播放',
+    PlayMode.repeatOne: '单曲循环',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final handler = playerHandlerRef!;
+    return ValueListenableBuilder<PlayMode>(
+      valueListenable: handler.playMode,
+      builder: (context, mode, _) => IconButton(
+        tooltip: _labels[mode],
+        iconSize: 28,
+        color: mode == PlayMode.sequence ? Colors.grey.shade500 : const Color(0xFF7C4DFF),
+        onPressed: handler.cyclePlayMode,
+        icon: Icon(_icons[mode]),
+      ),
     );
   }
 }
@@ -133,6 +185,68 @@ String _fmt(Duration d) {
   final m = d.inMinutes.remainder(60).toString().padLeft(1, '0');
   final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
   return '$m:$s';
+}
+
+/// 底部迷你播放条：展示当前播放歌曲 + 播放/暂停 + 下一曲。
+/// 没有正在播放的歌时不显示。放回 RootPage 的 bottomNavigationBar 之上。
+class MiniBar extends StatelessWidget {
+  final Subsonic client;
+  final VoidCallback onOpenPlayer;
+  const MiniBar({super.key, required this.client, required this.onOpenPlayer});
+
+  @override
+  Widget build(BuildContext context) {
+    final handler = playerHandlerRef!;
+    return StreamBuilder<asvc.MediaItem?>(
+      stream: handler.mediaItem,
+      builder: (context, mi) {
+        final item = mi.data;
+        if (item == null) return const SizedBox.shrink();
+        final uri = item.artUri;
+        return Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            border: Border(top: BorderSide(color: Colors.grey.shade800, width: 0.5)),
+          ),
+          child: ListTile(
+            dense: true,
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: uri != null
+                  ? CachedNetworkImage(
+                      imageUrl: uri.toString(),
+                      width: 42, height: 42, fit: BoxFit.cover,
+                      errorWidget: (_, __, ___) =>
+                          const Icon(Icons.album, size: 30),
+                    )
+                  : const Icon(Icons.album, size: 30),
+            ),
+            title: Text(item.title,
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+            subtitle: Text(item.artist ?? '',
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+            onTap: onOpenPlayer,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                StreamBuilder<asvc.PlaybackState>(
+                  stream: handler.playbackState,
+                  builder: (context, snap) {
+                    final playing = snap.data?.playing ?? false;
+                    return IconButton(
+                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                      onPressed: playing ? handler.pause : handler.play,
+                    );
+                  },
+                ),
+                IconButton(icon: const Icon(Icons.skip_next), onPressed: handler.skipToNext),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// Simple global ref set at init — avoids InheritedWidget plumbing for demo scale.

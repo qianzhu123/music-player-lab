@@ -1,19 +1,31 @@
+import 'dart:math';
+
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'subsonic.dart';
+
+/// 播放模式：顺序 / 随机 / 单曲循环。
+enum PlayMode { sequence, shuffle, repeatOne }
 
 /// Bridges just_audio to the Android notification/lockscreen media session.
 class AudioHandler extends BaseAudioHandler with SeekHandler {
   final AudioPlayer player;
   List<Song> songQueue = [];
   int index = -1;
+  Subsonic? client; // set after login; used for scrobble + cover art
+
+  /// 当前播放模式（UI 用 ValueListenableBuilder 监听）。
+  final ValueNotifier<PlayMode> playMode = ValueNotifier(PlayMode.sequence);
 
   AudioHandler(this.player) {
+    _loadMode();
     player.playerStateStream.listen((ps) {
       final playing = ps.playing;
       final state = ps.processingState;
       if (state == ProcessingState.completed) {
-        _playAt(index + 1); // auto-advance
+        _autoAdvance();
         return;
       }
       playbackState.add(playbackState.value.copyWith(
@@ -34,6 +46,49 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         updatePosition: player.position,
       ));
     });
+  }
+
+  Future<void> _loadMode() async {
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString('play_mode');
+    if (raw == PlayMode.shuffle.name) playMode.value = PlayMode.shuffle;
+    if (raw == PlayMode.repeatOne.name) playMode.value = PlayMode.repeatOne;
+  }
+
+  /// 循环切换 顺序 → 随机 → 单曲循环，并持久化。
+  Future<void> cyclePlayMode() async {
+    final next = PlayMode.values[(playMode.value.index + 1) % PlayMode.values.length];
+    playMode.value = next;
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('play_mode', next.name);
+  }
+
+  /// 播完自动接续的下一曲下标（-1 = 队列结束）。
+  int _nextAutoIndex() {
+    if (songQueue.isEmpty) return -1;
+    switch (playMode.value) {
+      case PlayMode.repeatOne:
+        return index; // replay handled by seek(0) in _autoAdvance
+      case PlayMode.shuffle:
+        return songQueue.length == 1 ? 0 : Random().nextInt(songQueue.length);
+      case PlayMode.sequence:
+        return index + 1 < songQueue.length ? index + 1 : -1;
+    }
+  }
+
+  void _autoAdvance() {
+    if (playMode.value == PlayMode.repeatOne) {
+      player.seek(Duration.zero);
+      player.play();
+      return;
+    }
+    final i = _nextAutoIndex();
+    if (i == -1) {
+      player.pause();
+      player.seek(Duration.zero);
+    } else {
+      _playAt(i);
+    }
   }
 
   static Future<AudioHandler> init(AudioPlayer player) async {
@@ -65,11 +120,14 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       artist: song.artist,
       album: song.album,
       duration: song.duration != null ? Duration(seconds: song.duration!) : null,
+      artUri: (song.coverId != null && client != null)
+          ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
+          : null,
     ));
     try {
       await player.setUrl(song.streamUrl);
       await player.play();
-      scrobble(song.id);
+      scrobble(song.id); // 服务器端播放记录（最近播放的数据源）
     } catch (_) {
       // network hiccup: skip forward after a moment
       await Future.delayed(const Duration(seconds: 1));
@@ -77,10 +135,17 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
-  Future<void> scrobble(String id) async {}
+  void scrobble(String id) => client?.scrobble(id);
 
+  /// 手动下一曲：随机模式随机跳，其余按顺序（末尾停止）。
   @override
-  Future<void> skipToNext() async => _playAt(index + 1);
+  Future<void> skipToNext() async {
+    if (songQueue.isEmpty) return;
+    final i = playMode.value == PlayMode.shuffle
+        ? (songQueue.length == 1 ? 0 : Random().nextInt(songQueue.length))
+        : index + 1;
+    await _playAt(i);
+  }
 
   @override
   Future<void> skipToPrevious() async => _playAt(index - 1);

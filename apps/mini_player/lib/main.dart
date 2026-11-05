@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:open_filex/open_filex.dart';
 import 'audio_handler.dart';
-import 'player_bar.dart' show setHandlerRef;
+import 'player_bar.dart' show MiniBar, PlayerBarHolder, setHandlerRef;
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
@@ -62,6 +62,7 @@ class _RootPageState extends State<RootPage> {
   Future<void> _load() async {
     final c = await Subsonic.load();
     if (c != null && await c.ping()) {
+      widget.handler.client = c; // scrobble + 封面需要 client
       if (mounted) {
         setState(() {
           client = c;
@@ -88,6 +89,7 @@ class _RootPageState extends State<RootPage> {
   Widget build(BuildContext context) {
     if (!ready) {
       return LoginPage(onOk: (c) => setState(() {
+        widget.handler.client = c;
         client = c;
         ready = true;
       }));
@@ -96,12 +98,23 @@ class _RootPageState extends State<RootPage> {
       body: tab == 0
           ? HomePage(client: client!, handler: widget.handler)
           : MinePage(client: client!, handler: widget.handler),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (i) => setState(() => tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
-          NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MiniBar(
+            client: client!,
+            onOpenPlayer: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
+            ),
+          ),
+          NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (i) => setState(() => tab = i),
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
+              NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+            ],
+          ),
         ],
       ),
     );
