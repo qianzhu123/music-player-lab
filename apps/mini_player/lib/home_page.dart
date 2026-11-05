@@ -1,9 +1,8 @@
+import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'audio_handler.dart';
 import 'list_store.dart';
-import 'player_bar.dart';
 import 'subsonic.dart';
 
 /// 首页：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
@@ -21,15 +20,88 @@ class _HomePageState extends State<HomePage> {
   String filter = '';
   Set<String> starredIds = {};
   final ScrollController _scroll = ScrollController();
-  // 每行 key → 上下文，用于可见性判断与滚动定位
+  // 每行 key → 上下文，用于滚动定位
   final Map<String, GlobalKey> _rowKeys = {};
   // 当前正在闪烁高亮的歌曲 id（边框闪两下）
   String? _flashingId;
+  // 正在播放的歌是否在可视区外（右下角按钮的显示条件）
+  bool _playingOffscreen = false;
+  String? _playingId;
 
   @override
   void initState() {
     super.initState();
     _load();
+    // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
+    widget.handler.mediaItem.listen(_onNowPlayingChanged);
+    _scroll.addListener(_updateOffscreen);
+  }
+
+  void _onNowPlayingChanged(asvc.MediaItem? item) {
+    if (!mounted) return;
+    if (_playingId != item?.id) {
+      setState(() {
+        _playingId = item?.id;
+        _playingOffscreen = false; // 切歌先隐藏，等数值判定
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
+    }
+  }
+
+  /// 行高：ListTile(leading 48 封面 + 上下 padding) 实测 ≈76。
+  static const double _rowH = 76.0;
+
+  /// 纯数值判定：正在播放的行是否落在当前滚动窗口内。
+  void _updateOffscreen() {
+    if (!mounted) return;
+    final list = songs;
+    if (_playingId == null || list == null || !_scroll.hasClients) {
+      if (mounted && _playingOffscreen) setState(() => _playingOffscreen = false);
+      return;
+    }
+    // 经过搜索过滤后的实际行 index
+    final filtered = list
+        .where((s) =>
+            filter.isEmpty ||
+            s.title.toLowerCase().contains(filter.toLowerCase()) ||
+            s.artist.toLowerCase().contains(filter.toLowerCase()))
+        .toList();
+    final idx = filtered.indexWhere((s) => s.id == _playingId);
+    if (idx == -1) {
+      if (!_playingOffscreen) setState(() => _playingOffscreen = true);
+      return;
+    }
+    final top = idx * _rowH;
+    final bottom = top + _rowH;
+    final viewTop = _scroll.offset;
+    final viewBottom = _scroll.offset + _scroll.position.viewportDimension;
+    final visible = top >= viewTop - 4 && bottom <= viewBottom + 4;
+    if (visible == !_playingOffscreen) return;
+    setState(() => _playingOffscreen = !visible);
+  }
+
+  /// 回跳：按精确行高滚到目标行（顶部对齐，末尾 clamp）。
+  void _jumpToPlaying() {
+    final id = _playingId;
+    if (id == null) return;
+    final list = songs;
+    if (list == null) return;
+    final filtered = list
+        .where((s) =>
+            filter.isEmpty ||
+            s.title.toLowerCase().contains(filter.toLowerCase()) ||
+            s.artist.toLowerCase().contains(filter.toLowerCase()))
+        .toList();
+    final idx = filtered.indexWhere((s) => s.id == id);
+    if (idx == -1 || !_scroll.hasClients) return;
+    final target = (idx * _rowH)
+        .clamp(0.0, _scroll.position.maxScrollExtent);
+    _scroll.animateTo(target,
+        duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+    setState(() => _flashingId = id);
+    Future.delayed(const Duration(milliseconds: 1700), () {
+      if (mounted && _flashingId == id) setState(() => _flashingId = null);
+    });
   }
 
   Future<void> _load() async {
@@ -167,7 +239,9 @@ class _HomePageState extends State<HomePage> {
                       final song = list[i];
                       _rowKeys[song.id] ??= GlobalKey();
                       final isFlashing = _flashingId == song.id;
-                      Widget row = Container(
+                      // 闪烁 = 静态紫色边框（出现/消失由 _jumpToPlaying 的
+                      // setState 控制，不换组件树，避免 Dismissible 复用错位白屏）
+                      final row = Container(
                         key: _rowKeys[song.id],
                         decoration: isFlashing
                             ? BoxDecoration(
@@ -187,10 +261,6 @@ class _HomePageState extends State<HomePage> {
                           },
                         ),
                       );
-                      if (isFlashing) {
-                        // 边框闪烁两次：透明度 1→0→1→0→1
-                        row = _FlashWrapper(child: row);
-                      }
                       return Dismissible(
                         key: key,
                         direction: DismissDirection.endToStart,
@@ -233,161 +303,25 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
                 // 右下角回跳按钮：正在播放的歌滑出视野时出现
-                Positioned(
-                  right: 16,
-                  bottom: 16,
-                  child: _PlayingJumpButton(
-                    visibleList: list,
-                    rowKeys: _rowKeys,
-                    scrollController: _scroll,
-                    onJump: (songId) {
-                      setState(() => _flashingId = songId);
-                      Future.delayed(const Duration(milliseconds: 1700), () {
-                        if (mounted && _flashingId == songId) {
-                          setState(() => _flashingId = null);
-                        }
-                      });
-                    },
+                if (_playingOffscreen && _playingId != null)
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: FloatingActionButton.small(
+                      heroTag: 'jump_to_playing',
+                      backgroundColor: const Color(0xFF7C4DFF),
+                      foregroundColor: Colors.white,
+                      onPressed: _jumpToPlaying,
+                      tooltip: '回到正在播放的歌',
+                      child: const Icon(Icons.music_note),
+                    ),
                   ),
-                ),
               ],
             ),
     );
   }
 }
 
-/// 右下角小圆钮：当前播放歌曲在列表中不可见时显示，点击滚动定位并触发闪烁。
-class _PlayingJumpButton extends StatefulWidget {
-  final List<Song> visibleList;
-  final Map<String, GlobalKey> rowKeys;
-  final ScrollController scrollController;
-  final ValueChanged<String> onJump;
-  const _PlayingJumpButton({
-    required this.visibleList,
-    required this.rowKeys,
-    required this.scrollController,
-    required this.onJump,
-  });
-
-  @override
-  State<_PlayingJumpButton> createState() => _PlayingJumpButtonState();
-}
-
-class _PlayingJumpButtonState extends State<_PlayingJumpButton> {
-  String? _currentId;
-  bool _offscreen = false;
-
-  @override
-  void initState() {
-    super.initState();
-    playerHandlerRef!.mediaItem.listen((item) {
-      if (mounted && item?.id != _currentId) {
-        setState(() {
-          _currentId = item?.id;
-          _offscreen = false; // 切歌时先隐藏，等下一次滚动/重建再判定
-        });
-        _checkVisibility();
-      }
-    });
-    widget.scrollController.addListener(_checkVisibility);
-  }
-
-  @override
-  void didUpdateWidget(covariant _PlayingJumpButton old) {
-    super.didUpdateWidget(old);
-    _checkVisibility();
-  }
-
-  void _checkVisibility() {
-    if (!mounted || _currentId == null) return;
-    final key = widget.rowKeys[_currentId];
-    final ctx = key?.currentContext;
-    if (ctx == null) {
-      // 行还没构建（被过滤/列表未加载）→ 视为不可见
-      if (!_offscreen) setState(() => _offscreen = true);
-      return;
-    }
-    final box = ctx.findRenderObject() as RenderBox?;
-    if (box == null || !box.attached) return;
-    final viewport = RenderAbstractViewport.of(box);
-    final reveal = viewport?.getOffsetToReveal(box, 0.0).offset;
-    final visible = reveal != null &&
-        widget.scrollController.hasClients &&
-        reveal >= widget.scrollController.offset - 10 &&
-        reveal <=
-            widget.scrollController.offset +
-                widget.scrollController.position.viewportDimension -
-                box.size.height +
-                10;
-    if (visible == !_offscreen) return;
-    setState(() => _offscreen = !visible);
-  }
-
-  void _jump() {
-    final id = _currentId;
-    if (id == null) return;
-    final idx = widget.visibleList.indexWhere((s) => s.id == id);
-    if (idx == -1) return;
-    if (widget.scrollController.hasClients) {
-      widget.scrollController.animateTo(
-        (idx * 72.0).clamp(
-            0.0,
-            widget.scrollController.position.maxScrollExtent),
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeOut,
-      );
-    }
-    widget.onJump(id);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_offscreen || _currentId == null) return const SizedBox.shrink();
-    return FloatingActionButton.small(
-      heroTag: 'jump_to_playing',
-      backgroundColor: const Color(0xFF7C4DFF),
-      foregroundColor: Colors.white,
-      onPressed: _jump,
-      tooltip: '回到正在播放的歌',
-      child: const Icon(Icons.music_note),
-    );
-  }
-}
-
-/// 边框闪烁两次的包装器：透明度 1→0→1→0→1，总时长约 1.6s。
-class _FlashWrapper extends StatefulWidget {
-  final Widget child;
-  const _FlashWrapper({required this.child});
-  @override
-  State<_FlashWrapper> createState() => _FlashWrapperState();
-}
-
-class _FlashWrapperState extends State<_FlashWrapper>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(milliseconds: 1600));
-  late final Animation<double> _a = TweenSequence([
-    TweenSequenceItem(tween: Tween(begin: 1.0, end: 0.0), weight: 20),
-    TweenSequenceItem(tween: Tween(begin: 0.0, end: 1.0), weight: 30),
-    TweenSequenceItem(tween: Tween(begin: 1.0, end: 0.0), weight: 20),
-    TweenSequenceItem(tween: Tween(begin: 0.0, end: 1.0), weight: 30),
-  ]).animate(_c);
-
-  @override
-  void initState() {
-    super.initState();
-    _c.forward();
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
-}
 
 String _fmtDur(int? secs) {
   if (secs == null || secs <= 0) return '';
