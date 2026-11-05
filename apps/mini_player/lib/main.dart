@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:open_filex/open_filex.dart';
 import 'audio_handler.dart';
-import 'player_bar.dart' show MiniBar, PlayerBarHolder, setHandlerRef;
+import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
@@ -131,6 +131,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
               MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
             ),
           ),
+          const PlayerProgressBar(),
           NavigationBar(
             selectedIndex: tab,
             onDestinationSelected: (i) => setState(() => tab = i),

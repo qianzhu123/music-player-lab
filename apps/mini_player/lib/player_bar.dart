@@ -245,6 +245,34 @@ String _fmt(Duration d) {
   return '$m:$s';
 }
 
+/// 细进度条：放在迷你播放条与底部标签栏之间。
+/// 没有播放内容时不占位。
+class PlayerProgressBar extends StatelessWidget {
+  const PlayerProgressBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final handler = playerHandlerRef!;
+    return StreamBuilder<asvc.MediaItem?>(
+      stream: handler.mediaItem,
+      builder: (context, mi) {
+        if (mi.data == null) return const SizedBox.shrink();
+        return StreamBuilder<Duration>(
+          stream: handler.player.positionStream,
+          builder: (context, pos) {
+            final dur = handler.player.duration ?? Duration.zero;
+            final cur = pos.data ?? Duration.zero;
+            final frac = dur.inMilliseconds > 0
+                ? (cur.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
+                : 0.0;
+            return LinearProgressIndicator(value: frac, minHeight: 3);
+          },
+        );
+      },
+    );
+  }
+}
+
 /// 底部迷你播放条：展示当前播放歌曲 + 播放/暂停 + 下一曲。
 /// 没有正在播放的歌时不显示。放回 RootPage 的 bottomNavigationBar 之上。
 class MiniBar extends StatelessWidget {
