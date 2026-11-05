@@ -1,8 +1,36 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'subsonic.dart';
+
+String _fmtDuration(int secs) {
+  if (secs < 60) return '$secs秒';
+  final h = secs ~/ 3600;
+  final m = (secs % 3600) ~/ 60;
+  return h > 0 ? '$h小时$m分' : '$m分钟';
+}
+
+/// 统计卡片单元格。
+class _StatCell extends StatelessWidget {
+  final String label;
+  final String value;
+  const _StatCell({required this.label, required this.value});
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(value,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 2),
+        Text(label,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+      ],
+    );
+  }
+}
 
 /// 我的：收藏 + 最近播放。
 class MinePage extends StatefulWidget {
@@ -17,6 +45,9 @@ class MinePage extends StatefulWidget {
 class _MinePageState extends State<MinePage> {
   Set<String>? starred;
   List<Song>? recent;
+  Map<String, int> playCounts = {};
+  int totalPlayCount = 0;
+  int listenSeconds = 0;
 
   @override
   void initState() {
@@ -28,10 +59,16 @@ class _MinePageState extends State<MinePage> {
     await ListStore.purgeExpired();
     final st = await widget.client.starredIds();
     final rc = await widget.client.recentlyPlayed();
+    final pc = await AudioHandler.allPlayCounts();
+    final tc = await AudioHandler.totalPlayCount();
+    final ls = await AudioHandler.listenSeconds();
     if (mounted) {
       setState(() {
         starred = st;
         recent = rc;
+        playCounts = pc;
+        totalPlayCount = tc;
+        listenSeconds = ls;
       });
     }
   }
@@ -55,6 +92,38 @@ class _MinePageState extends State<MinePage> {
           appBar: AppBar(title: const Text('我的')),
           body: ListView(
             children: [
+              // 收听统计卡片
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      ValueListenableBuilder<int>(
+                        valueListenable: widget.handler.statsVersion,
+                        builder: (context, v, _) => FutureBuilder<int>(
+                          future: AudioHandler.listenSeconds(),
+                          builder: (context, s) => _StatCell(
+                            label: '累计听歌',
+                            value: _fmtDuration(s.data ?? listenSeconds),
+                          ),
+                        ),
+                      ),
+                      ValueListenableBuilder<int>(
+                        valueListenable: widget.handler.statsVersion,
+                        builder: (context, v, _) => FutureBuilder<int>(
+                          future: AudioHandler.totalPlayCount(),
+                          builder: (context, s) => _StatCell(
+                            label: '播放次数',
+                            value: '${s.data ?? totalPlayCount}',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               ListTile(
                 leading: const Icon(Icons.favorite, color: Colors.redAccent),
                 title: Text('收藏 (${starred!.length})'),
@@ -88,6 +157,7 @@ class _MinePageState extends State<MinePage> {
             ...recent!.take(20).map((s) => SongTile(
                   song: s,
                   client: widget.client,
+                  playCount: playCounts[s.id] ?? 0,
                   onTap: () => widget.handler.playNow(recent!, recent!.indexOf(s)),
                 )),
         ],
@@ -242,40 +312,14 @@ class _StarredListPageState extends State<StarredListPage> {
               itemBuilder: (context, i) => SongTile(
                 song: songs![i],
                 client: widget.client,
+                starred: true,
+                onStar: () async {
+                  await widget.client.unstar(songs![i].id);
+                  if (mounted) _load();
+                },
                 onTap: () => widget.handler.playNow(songs!, i),
               ),
             ),
-    );
-  }
-}
-
-class SongTile extends StatelessWidget {
-  final Song song;
-  final Subsonic client;
-  final VoidCallback onTap;
-  const SongTile(
-      {super.key, required this.song, required this.client, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: song.coverId != null
-          ? ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: CachedNetworkImage(
-                imageUrl: client.coverUrl(song.coverId!, size: 120),
-                width: 48,
-                height: 48,
-                fit: BoxFit.cover,
-                errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
-              ),
-            )
-          : const Icon(Icons.music_note, size: 36),
-      title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(song.artist,
-          maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
-      onTap: onTap,
     );
   }
 }

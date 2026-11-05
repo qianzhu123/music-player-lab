@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -18,6 +20,11 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// 当前播放模式（UI 用 ValueListenableBuilder 监听）。
   final ValueNotifier<PlayMode> playMode = ValueNotifier(PlayMode.sequence);
+
+  /// 统计数据变化（总次数/总时长），UI 监听刷新。
+  final ValueNotifier<int> statsVersion = ValueNotifier(0);
+
+  Timer? _listenTimer; // 计听时长的秒级心跳
 
   AudioHandler(this.player) {
     _loadMode();
@@ -128,11 +135,67 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       await player.setUrl(song.streamUrl);
       await player.play();
       scrobble(song.id); // 服务器端播放记录（最近播放的数据源）
+      await _countPlay(song.id); // QQ 音乐式计次：每次开始播放 +1
+      _startListenTimer();
     } catch (_) {
       // network hiccup: skip forward after a moment
       await Future.delayed(const Duration(seconds: 1));
       if (songQueue.isNotEmpty) await _playAt(i + 1);
     }
+  }
+
+  // ---- 播放统计（本地 SharedPreferences） ------------------------------------
+
+  /// QQ 音乐式计次：一次播放动作（开始放这首歌）即计 1 次，不论听了多久。
+  Future<void> _countPlay(String songId) async {
+    final sp = await SharedPreferences.getInstance();
+    final counts = sp.getString('play_counts_json');
+    final map = counts != null
+        ? (jsonDecode(counts) as Map<String, dynamic>).cast<String, int>()
+        : <String, int>{};
+    map[songId] = (map[songId] ?? 0) + 1;
+    await sp.setString('play_counts_json', jsonEncode(map));
+    final total = sp.getInt('total_play_count') ?? 0;
+    await sp.setInt('total_play_count', total + 1);
+    statsVersion.value++;
+  }
+
+  /// 听时长心跳：播放中每秒 +1（切歌/暂停自动停）。
+  void _startListenTimer() {
+    _listenTimer?.cancel();
+    _listenTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
+      if (!player.playing) return;
+      final sp = await SharedPreferences.getInstance();
+      final secs = sp.getInt('listen_seconds') ?? 0;
+      await sp.setInt('listen_seconds', secs + 1);
+      statsVersion.value++;
+    });
+  }
+
+  static Future<int> totalPlayCount() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getInt('total_play_count') ?? 0;
+  }
+
+  /// 累计收听时长（秒）。
+  static Future<int> listenSeconds() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getInt('listen_seconds') ?? 0;
+  }
+
+  /// 指定歌曲的播放次数。
+  static Future<int> playCountOf(String songId) async {
+    final sp = await SharedPreferences.getInstance();
+    final counts = sp.getString('play_counts_json');
+    if (counts == null) return 0;
+    return ((jsonDecode(counts) as Map<String, dynamic>)[songId] ?? 0) as int;
+  }
+
+  static Future<Map<String, int>> allPlayCounts() async {
+    final sp = await SharedPreferences.getInstance();
+    final counts = sp.getString('play_counts_json');
+    if (counts == null) return {};
+    return (jsonDecode(counts) as Map<String, dynamic>).cast<String, int>();
   }
 
   void scrobble(String id) => client?.scrobble(id);

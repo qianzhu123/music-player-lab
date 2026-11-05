@@ -18,6 +18,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   List<Song>? songs;
   String filter = '';
+  Set<String> starredIds = {};
+  Map<String, int> playCounts = {};
 
   @override
   void initState() {
@@ -30,6 +32,8 @@ class _HomePageState extends State<HomePage> {
     final s = await widget.client.allSongs();
     final hidden = await ListStore.hiddenIds();
     final order = await ListStore.customOrder();
+    starredIds = await widget.client.starredIds();
+    playCounts = await AudioHandler.allPlayCounts();
     // hide trashed, then apply saved custom order
     final visible = s.where((x) => !hidden.contains(x.id)).toList();
     visible.sort((a, b) {
@@ -52,6 +56,23 @@ class _HomePageState extends State<HomePage> {
     ListStore.saveOrder(list.map((s) => s.id).toList());
   }
 
+  Future<void> _toggleStar(Song song) async {
+    final isStar = starredIds.contains(song.id);
+    setState(() {
+      isStar ? starredIds.remove(song.id) : starredIds.add(song.id);
+    });
+    try {
+      isStar ? await widget.client.unstar(song.id) : await widget.client.star(song.id);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          isStar ? starredIds.add(song.id) : starredIds.remove(song.id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('收藏失败，请检查网络')));
+      }
+    }
+  }
   /// 按歌曲对象删除（不用下标：列表变动后下标会错位，弹窗会报错歌名）。
   void _deleteSong(Song song) {
     final list = (songs ?? []).toList();
@@ -174,12 +195,12 @@ class _HomePageState extends State<HomePage> {
                         child: SongTile(
                           song: list[i],
                           client: widget.client,
+                          starred: starredIds.contains(list[i].id),
+                          playCount: playCounts[list[i].id] ?? 0,
+                          onStar: () => _toggleStar(list[i]),
                           onTap: () {
+                            // 直接播放，不跳详情页（详情走底部迷你条）
                             widget.handler.playNow(list, i);
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                  builder: (_) => const PlayerBarHolder()),
-                            );
                           },
                         ),
                       );
@@ -196,8 +217,17 @@ class SongTile extends StatelessWidget {
   final Song song;
   final Subsonic client;
   final VoidCallback onTap;
+  final bool starred;
+  final int playCount;
+  final VoidCallback? onStar;
   const SongTile(
-      {super.key, required this.song, required this.client, required this.onTap});
+      {super.key,
+      required this.song,
+      required this.client,
+      required this.onTap,
+      this.starred = false,
+      this.playCount = 0,
+      this.onStar});
 
   @override
   Widget build(BuildContext context) {
@@ -219,7 +249,33 @@ class SongTile extends StatelessWidget {
       subtitle: Text(song.artist,
           maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
-      trailing: const Icon(Icons.drag_handle, size: 18, color: Colors.grey),
+      // 播放次数徽标（QQ 音乐式：每次开始播放计 1）
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (playCount > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade200,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text('$playCount次',
+                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+            ),
+          if (onStar != null)
+            IconButton(
+              icon: Icon(
+                starred ? Icons.favorite : Icons.favorite_border,
+                color: starred ? Colors.redAccent : Colors.grey,
+                size: 20,
+              ),
+              tooltip: starred ? '取消收藏' : '收藏',
+              onPressed: onStar,
+            ),
+          const Icon(Icons.drag_handle, size: 18, color: Colors.grey),
+        ],
+      ),
       onTap: onTap,
     );
   }
