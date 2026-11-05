@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'list_store.dart';
+import 'search_download.dart';
 import 'subsonic.dart';
 
 /// 首页：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
@@ -44,6 +45,9 @@ class _HomePageState extends State<HomePage> {
         _playingId = item?.id;
         _playingOffscreen = false; // 切歌先隐藏，等数值判定
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
+    } else {
+      // 同一首（页面重建后重放 BehaviorSubject）：直接补判定
       WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
     }
   }
@@ -120,6 +124,8 @@ class _HomePageState extends State<HomePage> {
       return ia.compareTo(ib);
     });
     if (mounted) setState(() => songs = visible);
+    // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
   }
 
   void _reorder(int oldI, int newI) {
@@ -197,6 +203,16 @@ class _HomePageState extends State<HomePage> {
         title: const Text('我的音乐'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.cloud_download_outlined),
+            tooltip: '搜索下载新歌',
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => SearchDownloadPage(
+                      client: widget.client, handler: widget.handler)));
+              if (mounted) _load(); // 下载入库后刷新列表
+            },
+          ),
+          IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: () async {
               await _load();
@@ -241,8 +257,11 @@ class _HomePageState extends State<HomePage> {
                       final isFlashing = _flashingId == song.id;
                       // 闪烁 = 静态紫色边框（出现/消失由 _jumpToPlaying 的
                       // setState 控制，不换组件树，避免 Dismissible 复用错位白屏）
+                      // 行高锁死 76：_updateOffscreen/_jumpToPlaying 的数值
+                      // 计算依赖 idx*76 的精确性，行高浮动会让判定失真
                       final row = Container(
                         key: _rowKeys[song.id],
+                        height: 76,
                         decoration: isFlashing
                             ? BoxDecoration(
                                 border: Border.all(
