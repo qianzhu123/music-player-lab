@@ -52,9 +52,11 @@ class _HomePageState extends State<HomePage> {
     ListStore.saveOrder(list.map((s) => s.id).toList());
   }
 
-  void _deleteSong(int i) {
+  /// 按歌曲对象删除（不用下标：列表变动后下标会错位，弹窗会报错歌名）。
+  void _deleteSong(Song song) {
     final list = (songs ?? []).toList();
-    final song = list[i];
+    final i = list.indexWhere((s) => s.id == song.id);
+    if (i == -1) return;
     final idsInOrder = list.map((s) => s.id).toList();
     setState(() => list.removeAt(i));
     setState(() => songs = list);
@@ -70,6 +72,8 @@ class _HomePageState extends State<HomePage> {
         order: i,
       )
     ], idsInOrder);
+    // 先关掉上一个 SnackBar，避免队列堆积显得“永不消失”
+    ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text('已删除「${song.title}」，30 天内可在「我的」中恢复'),
       action: SnackBarAction(
@@ -80,6 +84,7 @@ class _HomePageState extends State<HomePage> {
         },
       ),
     ));
+    if (mounted) _load(); // 撤销后也刷新列表
   }
 
   @override
@@ -143,10 +148,29 @@ class _HomePageState extends State<HomePage> {
                               const Icon(Icons.delete, color: Colors.white),
                         ),
                         confirmDismiss: (_) async {
-                          //滑动松手即删 + 提供撤销（比弹确认框顺手）
-                          return true;
+                          // 正中心确认框：删除前必须确认
+                          final song = list[i];
+                          return await showDialog<bool>(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('删除这首歌？'),
+                              content: Text('「${song.title}」将移入回收站，30 天内可在「我的」中恢复。'),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop(false),
+                                  child: const Text('取消'),
+                                ),
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop(true),
+                                  child: const Text('删除',
+                                      style: TextStyle(color: Colors.redAccent)),
+                                ),
+                              ],
+                            ),
+                          );
                         },
-                        onDismissed: (_) => _deleteSong(i),
+                        onDismissed: (_) => _deleteSong(list[i]),
                         child: SongTile(
                           song: list[i],
                           client: widget.client,
