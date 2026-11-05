@@ -152,8 +152,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       await player.setUrl(song.streamUrl);
       await player.play();
-      scrobble(song.id); // 服务器端播放记录（最近播放的数据源）
-      _armCountListener(song); // 听满 80% 才计 1 次
+      _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
     } catch (_) {
       // network hiccup: skip forward after a moment
@@ -181,6 +180,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       if (durMs > 0 && _listenedMs >= durMs * 0.8) {
         _countedThisSession = true;
         _countPlay(song.id);
+        scrobble(song.id); // 听满 80% 才向服务器提交播放记录（最近播放只记真听完的）
       }
     });
   }

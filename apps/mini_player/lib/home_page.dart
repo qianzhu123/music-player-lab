@@ -389,6 +389,11 @@ class _FlashWrapperState extends State<_FlashWrapper>
   Widget build(BuildContext context) => FadeTransition(opacity: _a, child: widget.child);
 }
 
+String _fmtDur(int? secs) {
+  if (secs == null || secs <= 0) return '';
+  return '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
+}
+
 class SongTile extends StatelessWidget {
   final Song song;
   final Subsonic client;
@@ -424,9 +429,12 @@ class SongTile extends StatelessWidget {
             )
           : const Icon(Icons.music_note, size: 36),
       title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(song.artist,
-          maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+      subtitle: Text(
+        '${song.artist} · ${_fmtDur(song.duration)}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+      ),
       trailing: trailing ??
           Row(
             mainAxisSize: MainAxisSize.min,
