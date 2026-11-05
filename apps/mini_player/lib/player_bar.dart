@@ -3,7 +3,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'subsonic.dart';
-
 /// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
@@ -47,6 +46,9 @@ class _PlayerFullState extends State<PlayerFull> {
             const SizedBox(height: 6),
             Text(item?.artist ?? '',
                 style: TextStyle(color: Colors.grey.shade400, fontSize: 14)),
+            const SizedBox(height: 8),
+            // 收藏红心（与首页/收藏页同一数据源）
+            _FavoriteButton(songId: item?.id),
             const Spacer(),
             const _SeekRow(),
             Row(
@@ -97,6 +99,62 @@ class _BigCover extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       child: Container(width: 260, height: 260, color: Colors.grey.shade900, child: child),
     );
+  }
+}
+
+/// 播放页收藏按钮：读 Navidrome starred 状态，点击切换。
+class _FavoriteButton extends StatefulWidget {
+  final String? songId;
+  const _FavoriteButton({this.songId});
+
+  @override
+  State<_FavoriteButton> createState() => _FavoriteButtonState();
+}
+
+class _FavoriteButtonState extends State<_FavoriteButton> {
+  bool? starred; // null = loading
+  String? _loadedFor;
+
+  @override
+  Widget build(BuildContext context) {
+    final songId = widget.songId;
+    if (songId == null) return const SizedBox.shrink();
+    if (_loadedFor != songId) {
+      _loadedFor = songId;
+      starred = null;
+      _load(songId);
+    }
+    final client = playerHandlerRef!.client;
+    if (client == null || starred == null) {
+      return const SizedBox(height: 48, width: 48);
+    }
+    return IconButton(
+      iconSize: 30,
+      icon: Icon(
+        starred! ? Icons.favorite : Icons.favorite_border,
+        color: starred! ? Colors.redAccent : Colors.grey.shade400,
+      ),
+      tooltip: starred! ? '取消收藏' : '收藏',
+      onPressed: () async {
+        setState(() => starred = !starred!); // optimistic
+        try {
+          starred! ? await client.star(songId) : await client.unstar(songId);
+        } catch (_) {
+          if (mounted) setState(() => starred = !starred!); // rollback
+        }
+      },
+    );
+  }
+
+  Future<void> _load(String songId) async {
+    final client = playerHandlerRef!.client;
+    if (client == null) return;
+    try {
+      final ids = await client.starredIds();
+      if (mounted && _loadedFor == songId) setState(() => starred = ids.contains(songId));
+    } catch (_) {
+      if (mounted && _loadedFor == songId) setState(() => starred = false);
+    }
   }
 }
 

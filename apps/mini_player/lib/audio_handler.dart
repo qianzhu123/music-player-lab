@@ -25,9 +25,16 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   final ValueNotifier<int> statsVersion = ValueNotifier(0);
 
   Timer? _listenTimer; // 计听时长的秒级心跳
+  StreamSubscription<Duration>? _posSub; // 80% 计次监听
+
+  // 本次播放会话的 80% 计次状态（每次切歌重置）
+  int _listenedMs = 0; // 单调推进的已听毫秒数（seek 跳变不计）
+  Duration _lastPos = Duration.zero;
+  bool _countedThisSession = false; // 本次会话已计次（只计 1 次）
 
   AudioHandler(this.player) {
     _loadMode();
+    _wipeLegacyCounts(); // v2.3.1：清除旧的“开始播放即计次”数据，改用 80% 规则重新计
     player.playerStateStream.listen((ps) {
       final playing = ps.playing;
       final state = ps.processingState;
@@ -53,6 +60,17 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         updatePosition: player.position,
       ));
     });
+  }
+
+  /// 一次性清除旧计次数据（旧规则=开始播放即计，数据不可信）。
+  Future<void> _wipeLegacyCounts() async {
+    final sp = await SharedPreferences.getInstance();
+    if (sp.getString('play_counts_json') != null ||
+        (sp.getInt('total_play_count') ?? 0) > 0) {
+      await sp.remove('play_counts_json');
+      await sp.remove('total_play_count');
+      statsVersion.value++;
+    }
   }
 
   Future<void> _loadMode() async {
@@ -135,7 +153,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       await player.setUrl(song.streamUrl);
       await player.play();
       scrobble(song.id); // 服务器端播放记录（最近播放的数据源）
-      await _countPlay(song.id); // QQ 音乐式计次：每次开始播放 +1
+      _armCountListener(song); // 听满 80% 才计 1 次
       _startListenTimer();
     } catch (_) {
       // network hiccup: skip forward after a moment
@@ -144,9 +162,32 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
+  /// 监听播放位置：单调累计推进量，达歌曲时长 80% 计 1 次（每次播放会话只计一次）。
+  /// 快进拖到 80% 不算——只累计相邻两次位置差 ≤ 2 秒的推进（seek 跳变被跳过）。
+  void _armCountListener(Song song) {
+    _posSub?.cancel();
+    _listenedMs = 0;
+    _lastPos = Duration.zero;
+    _countedThisSession = false;
+    _posSub = player.positionStream.listen((pos) {
+      if (_countedThisSession) return;
+      final delta = pos.inMilliseconds - _lastPos.inMilliseconds;
+      _lastPos = pos;
+      if (delta > 0 && delta <= 2000) {
+        _listenedMs += delta; // 正常推进；seek 向前跳变(>2s)不计
+      }
+      final durMs = player.duration?.inMilliseconds ??
+          (song.duration != null ? song.duration! * 1000 : 0);
+      if (durMs > 0 && _listenedMs >= durMs * 0.8) {
+        _countedThisSession = true;
+        _countPlay(song.id);
+      }
+    });
+  }
+
   // ---- 播放统计（本地 SharedPreferences） ------------------------------------
 
-  /// QQ 音乐式计次：一次播放动作（开始放这首歌）即计 1 次，不论听了多久。
+  /// 计次：听满 80% 后由 _armCountListener 触发，每次播放会话 +1。
   Future<void> _countPlay(String songId) async {
     final sp = await SharedPreferences.getInstance();
     final counts = sp.getString('play_counts_json');

@@ -154,12 +154,28 @@ class _MinePageState extends State<MinePage> {
               child: Text('还没有播放记录', style: TextStyle(color: Colors.grey)),
             )
           else
-            ...recent!.take(20).map((s) => SongTile(
-                  song: s,
-                  client: widget.client,
-                  playCount: playCounts[s.id] ?? 0,
-                  onTap: () => widget.handler.playNow(recent!, recent!.indexOf(s)),
-                )),
+            ...recent!.take(20).map((s) {
+              final cnt = playCounts[s.id] ?? 0;
+              return SongTile(
+                song: s,
+                client: widget.client,
+                // 播放次数只在这里展示（首页不展示）
+                trailing: cnt > 0
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade200,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text('$cnt次',
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.grey.shade600)),
+                      )
+                    : null,
+                onTap: () => widget.handler.playNow(recent!, recent!.indexOf(s)),
+              );
+            }),
         ],
           ),
         );

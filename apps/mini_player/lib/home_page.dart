@@ -19,7 +19,6 @@ class _HomePageState extends State<HomePage> {
   List<Song>? songs;
   String filter = '';
   Set<String> starredIds = {};
-  Map<String, int> playCounts = {};
 
   @override
   void initState() {
@@ -33,7 +32,6 @@ class _HomePageState extends State<HomePage> {
     final hidden = await ListStore.hiddenIds();
     final order = await ListStore.customOrder();
     starredIds = await widget.client.starredIds();
-    playCounts = await AudioHandler.allPlayCounts();
     // hide trashed, then apply saved custom order
     final visible = s.where((x) => !hidden.contains(x.id)).toList();
     visible.sort((a, b) {
@@ -196,7 +194,6 @@ class _HomePageState extends State<HomePage> {
                           song: list[i],
                           client: widget.client,
                           starred: starredIds.contains(list[i].id),
-                          playCount: playCounts[list[i].id] ?? 0,
                           onStar: () => _toggleStar(list[i]),
                           onTap: () {
                             // 直接播放，不跳详情页（详情走底部迷你条）
@@ -218,16 +215,18 @@ class SongTile extends StatelessWidget {
   final Subsonic client;
   final VoidCallback onTap;
   final bool starred;
-  final int playCount;
   final VoidCallback? onStar;
+
+  /// 覆盖默认右侧区域（收藏心）；首页不用，最近播放用来放次数徽标。
+  final Widget? trailing;
   const SongTile(
       {super.key,
       required this.song,
       required this.client,
       required this.onTap,
       this.starred = false,
-      this.playCount = 0,
-      this.onStar});
+      this.onStar,
+      this.trailing});
 
   @override
   Widget build(BuildContext context) {
@@ -249,33 +248,22 @@ class SongTile extends StatelessWidget {
       subtitle: Text(song.artist,
           maxLines: 1, overflow: TextOverflow.ellipsis,
           style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
-      // 播放次数徽标（QQ 音乐式：每次开始播放计 1）
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (playCount > 0)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade200,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text('$playCount次',
-                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
-            ),
-          if (onStar != null)
-            IconButton(
-              icon: Icon(
-                starred ? Icons.favorite : Icons.favorite_border,
-                color: starred ? Colors.redAccent : Colors.grey,
-                size: 20,
-              ),
-              tooltip: starred ? '取消收藏' : '收藏',
-              onPressed: onStar,
-            ),
-          const Icon(Icons.drag_handle, size: 18, color: Colors.grey),
-        ],
-      ),
+      trailing: trailing ??
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (onStar != null)
+                IconButton(
+                  icon: Icon(
+                    starred ? Icons.favorite : Icons.favorite_border,
+                    color: starred ? Colors.redAccent : Colors.grey,
+                    size: 20,
+                  ),
+                  tooltip: starred ? '取消收藏' : '收藏',
+                  onPressed: onStar,
+                ),
+            ],
+          ),
       onTap: onTap,
     );
   }
