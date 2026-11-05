@@ -137,18 +137,49 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   void scrobble(String id) => client?.scrobble(id);
 
-  /// 手动下一曲：随机模式随机跳，其余按顺序（末尾停止）。
+  /// 手动下一曲：随机模式随机跳（避开当前曲），其余按顺序，末尾回绕到第一首。
   @override
   Future<void> skipToNext() async {
     if (songQueue.isEmpty) return;
-    final i = playMode.value == PlayMode.shuffle
-        ? (songQueue.length == 1 ? 0 : Random().nextInt(songQueue.length))
-        : index + 1;
+    final int i;
+    switch (playMode.value) {
+      case PlayMode.shuffle:
+        i = _randomOtherIndex();
+        break;
+      case PlayMode.repeatOne:
+      case PlayMode.sequence:
+        i = (index + 1) % songQueue.length;
+        break;
+    }
     await _playAt(i);
   }
 
+  /// 手动上一曲：随机模式随机跳（避开当前曲），其余按顺序，开头回绕到最后一首。
   @override
-  Future<void> skipToPrevious() async => _playAt(index - 1);
+  Future<void> skipToPrevious() async {
+    if (songQueue.isEmpty) return;
+    final int i;
+    switch (playMode.value) {
+      case PlayMode.shuffle:
+        i = _randomOtherIndex();
+        break;
+      case PlayMode.repeatOne:
+      case PlayMode.sequence:
+        i = (index - 1 + songQueue.length) % songQueue.length;
+        break;
+    }
+    await _playAt(i);
+  }
+
+  /// 随机挑一首非当前曲（单首歌队列时只能原地）。
+  int _randomOtherIndex() {
+    if (songQueue.length <= 1) return 0;
+    int i;
+    do {
+      i = Random().nextInt(songQueue.length);
+    } while (i == index);
+    return i;
+  }
 
   @override
   Future<void> play() async => player.play();
