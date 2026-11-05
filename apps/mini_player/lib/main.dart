@@ -48,15 +48,32 @@ class RootPage extends StatefulWidget {
   State<RootPage> createState() => _RootPageState();
 }
 
-class _RootPageState extends State<RootPage> {
+class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   Subsonic? client;
   bool ready = false;
   int tab = 0;
+  DateTime _lastUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// 回到前台时也检查更新（上次检查 ≥ 1 小时前才查，别烦人）。
+  /// 之前只在冷启动查，app 挂在后台被切回来永远不弹更新框。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && ready && client != null) {
+      _checkUpdateIfDue(client!.server);
+    }
   }
 
   Future<void> _load() async {
@@ -68,11 +85,18 @@ class _RootPageState extends State<RootPage> {
           client = c;
           ready = true;
         });
-        _checkUpdate(c.server); // after UI is usable; never blocks
+        _checkUpdateIfDue(c.server); // after UI is usable; never blocks
       }
     } else {
       if (mounted) setState(() {}); // show login form
     }
+  }
+
+  Future<void> _checkUpdateIfDue(String server) async {
+    final now = DateTime.now();
+    if (now.difference(_lastUpdateCheck) < const Duration(hours: 1)) return;
+    _lastUpdateCheck = now;
+    await _checkUpdate(server);
   }
 
   Future<void> _checkUpdate(String server) async {
