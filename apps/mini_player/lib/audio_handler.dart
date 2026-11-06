@@ -63,14 +63,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   /// 一次性清除旧计次数据（旧规则=开始播放即计，数据不可信）。
+  /// 带 done 标记：清过一次就不再清（否则每次启动都会把正常攒的次数删光）。
+  static const _wipeDoneKey = 'legacy_counts_wiped_v2';
   Future<void> _wipeLegacyCounts() async {
     final sp = await SharedPreferences.getInstance();
+    if (sp.getBool(_wipeDoneKey) == true) return;
     if (sp.getString('play_counts_json') != null ||
         (sp.getInt('total_play_count') ?? 0) > 0) {
       await sp.remove('play_counts_json');
       await sp.remove('total_play_count');
       statsVersion.value++;
     }
+    await sp.setBool(_wipeDoneKey, true);
   }
 
   Future<void> _loadMode() async {
