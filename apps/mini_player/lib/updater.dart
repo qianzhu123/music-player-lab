@@ -23,7 +23,7 @@ class UpdateInfo {
 
 /// Baked-in versionCode. Keep in sync with pubspec.yaml `version: X.Y.Z+N`.
 /// (package_info_plus hung/threw in release builds, so we avoid it here.)
-const int kAppVersionCode = 16;
+const int kAppVersionCode = 17;
 
 /// Returns [UpdateInfo] when the server hosts a newer version, else null.
 /// updateUrlBase is derived from the Navidrome server address: same host,

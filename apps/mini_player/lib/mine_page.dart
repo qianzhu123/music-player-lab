@@ -58,8 +58,13 @@ class _MinePageState extends State<MinePage> {
 
   Future<void> _load() async {
     await ListStore.purgeExpired();
-    final st = await widget.client.starredIds();
-    final rc = await widget.client.recentlyPlayed();
+    // 服务器数据（收藏/最近播放）离线拿不到：置空集，本地统计照常显示
+    Set<String> st = {};
+    List<Song> rc = [];
+    try {
+      st = await widget.client.starredIds();
+      rc = await widget.client.recentlyPlayed();
+    } catch (_) {}
     final pc = await AudioHandler.allPlayCounts();
     final tc = await AudioHandler.totalPlayCount();
     final ls = await AudioHandler.listenSeconds();

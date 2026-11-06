@@ -154,7 +154,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           : null,
     ));
     try {
-      await player.setUrl(song.streamUrl);
+      // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
+      final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
+      await player.setAudioSource(source);
       await player.play();
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();

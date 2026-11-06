@@ -51,6 +51,7 @@ class RootPage extends StatefulWidget {
 class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   Subsonic? client;
   bool ready = false;
+  bool offline = false; // 有保存连接但 ping 不通：离线模式，仍可播缓存
   int tab = 0;
   DateTime _lastUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -73,22 +74,37 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && ready && client != null) {
       _checkUpdateIfDue(client!.server);
+      // 回前台时若处于离线，静默重试连接（网络恢复自动回到在线模式）
+      if (offline) _retryConnect();
     }
   }
 
   Future<void> _load() async {
     final c = await Subsonic.load();
-    if (c != null && await c.ping()) {
-      widget.handler.client = c; // scrobble + 封面需要 client
-      if (mounted) {
-        setState(() {
-          client = c;
-          ready = true;
-        });
-        _checkUpdateIfDue(c.server); // after UI is usable; never blocks
-      }
-    } else {
+    if (c == null) {
+      // 从未登录过：必须先登录（唯一的强制登录场景）
       if (mounted) setState(() {}); // show login form
+      return;
+    }
+    // 有保存的连接：直接进主界面，ping 只用来标离线，不再拦住入口
+    widget.handler.client = c; // scrobble + 封面需要 client
+    if (mounted) {
+      setState(() {
+        client = c;
+        ready = true;
+        offline = false;
+      });
+      _checkUpdateIfDue(c.server); // after UI is usable; never blocks
+    }
+    final ok = await c.ping();
+    if (!ok && mounted) setState(() => offline = true);
+  }
+
+  Future<void> _retryConnect() async {
+    final c = client;
+    if (c == null) return;
+    if (await c.ping()) {
+      if (mounted) setState(() => offline = false);
     }
   }
 
@@ -116,12 +132,33 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         widget.handler.client = c;
         client = c;
         ready = true;
+        offline = false;
       }));
     }
     return Scaffold(
-      body: tab == 0
-          ? HomePage(client: client!, handler: widget.handler)
-          : MinePage(client: client!, handler: widget.handler),
+      body: Column(
+        children: [
+          // 离线模式提示条：不拦操作，只说明当前状态
+          if (offline)
+            Material(
+              color: Colors.orange.shade700,
+              child: const SizedBox(
+                width: double.infinity,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 6),
+                  child: Text('离线模式：可播放已缓存歌曲，联网后自动恢复',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white, fontSize: 12)),
+                ),
+              ),
+            ),
+          Expanded(
+            child: tab == 0
+                ? HomePage(client: client!, handler: widget.handler)
+                : MinePage(client: client!, handler: widget.handler),
+          ),
+        ],
+      ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

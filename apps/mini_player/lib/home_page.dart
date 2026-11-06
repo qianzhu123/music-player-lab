@@ -111,10 +111,25 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _load() async {
     await ListStore.purgeExpired();
-    final s = await widget.client.allSongs();
+    List<Song> s;
+    try {
+      s = await widget.client.allSongs(); // 离线时内部回退缓存；从未缓存过才抛
+    } catch (_) {
+      if (mounted) {
+        setState(() => songs = []);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('离线且无缓存：请联网后打开一次')));
+      }
+      return;
+    }
+    // starred 离线拿不到：空集即可（收藏红心只是状态展示）
+    try {
+      starredIds = await widget.client.starredIds();
+    } catch (_) {
+      starredIds = {};
+    }
     final hidden = await ListStore.hiddenIds();
     final order = await ListStore.customOrder();
-    starredIds = await widget.client.starredIds();
     // hide trashed, then apply saved custom order
     final visible = s.where((x) => !hidden.contains(x.id)).toList();
     visible.sort((a, b) {

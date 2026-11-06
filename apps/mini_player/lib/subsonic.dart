@@ -88,16 +88,37 @@ class Subsonic {
   }
 
   /// Full song list (all songs in library, via search3 with empty query).
+  /// 成功后缓存到本地；离线/请求失败时回退缓存（离线也能看列表+播已缓存歌曲）。
   Future<List<Song>> allSongs() async {
-    final r = await _get('search3.view', {
-      'query': '',
-      'songCount': '1000',
-      'albumCount': '0',
-      'artistCount': '0',
-    });
-    final resp = _unwrap(r);
-    final list = resp['searchResult3']['song'] as List? ?? [];
-    return list.map((s) => Song.fromJson(s, server, user, password)).toList();
+    try {
+      final r = await _get('search3.view', {
+        'query': '',
+        'songCount': '1000',
+        'albumCount': '0',
+        'artistCount': '0',
+      });
+      final resp = _unwrap(r);
+      final list = resp['searchResult3']['song'] as List? ?? [];
+      final songs =
+          list.map((s) => Song.fromJson(s, server, user, password)).toList();
+      // 缓存整表（离线回退用）
+      try {
+        final sp = await SharedPreferences.getInstance();
+        await sp.setString('songs_cache_json',
+            jsonEncode(songs.map((s) => s.toJson()).toList()));
+      } catch (_) {}
+      return songs;
+    } catch (_) {
+      // 离线回退：上次成功拉到的全量列表
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString('songs_cache_json');
+      if (raw == null) rethrow;
+      final arr = jsonDecode(raw) as List;
+      return arr
+          .map((j) =>
+              Song.fromJson(j as Map<String, dynamic>, server, user, password))
+          .toList();
+    }
   }
 
   /// Random sample for first-open when library is big.
@@ -225,4 +246,13 @@ class Song {
       streamUrl: stream,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        if (coverId != null) 'coverArt': coverId,
+        if (duration != null) 'duration': duration,
+      };
 }
