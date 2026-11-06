@@ -70,6 +70,17 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
                 "album": ((s.get("albums") or [{}])[0].get("name") if s.get("albums") else ""),
             }
         )
+    # 热度标注（区分同名翻唱/盗版）：搜索接口不带计数，逐条查详情。
+    # 失败静默跳过（hot 缺失只影响展示，不挡下载）。
+    for r in out:
+        try:
+            m = migu_meta(r["id"])
+            op = m.get("_opNum") or {}
+            r["hot"] = int(op.get("playNum") or 0)      # 播放数
+            r["likes"] = int(op.get("thumbNum") or 0)   # 点赞数
+            r["copyrightType"] = m.get("_copyrightType")
+        except Exception:
+            pass
     return out
 
 
@@ -88,6 +99,8 @@ def migu_meta(copyright_id: str) -> dict:
         "album": r.get("album") or "",
         "cover": ((r.get("albumImgs") or [{}])[0].get("img") if r.get("albumImgs") else ""),
         "lrc_url": r.get("lrcUrl") or "",
+        "_opNum": r.get("opNumItem") or {},         # 播放/点赞等计数（search 热度标注用）
+        "_copyrightType": r.get("copyrightType"),   # 版权类型（正版/翻唱区分用）
         "formats": [
             {"type": f.get("formatType"), "fileType": f.get("fileType"), "size": int(f.get("size") or 0)}
             for f in r.get("rateFormats", [])

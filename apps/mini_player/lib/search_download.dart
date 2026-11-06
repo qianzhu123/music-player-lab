@@ -22,7 +22,9 @@ class SearchDownloadPage extends StatefulWidget {
 class _SearchResult {
   final String provider, id, title, artist, album;
   final bool vip;
-  _SearchResult(this.provider, this.id, this.title, this.artist, this.album, this.vip);
+  final int? hot; // 热度：netease=popularity(0-100)，migu=播放数
+  _SearchResult(this.provider, this.id, this.title, this.artist, this.album,
+      this.vip, this.hot);
 }
 
 class _SearchDownloadPageState extends State<SearchDownloadPage> {
@@ -89,6 +91,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (item['artist'] ?? '') as String,
           (item['album'] ?? '') as String,
           (item['fee'] == 1 || item['fee'] == 8),
+          (item['hot'] as num?)?.toInt(),
         ));
       }
       if (mounted) setState(() => results = out);
@@ -98,6 +101,12 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       }
     } finally {
       if (mounted) setState(() => searching = false);
+    }
+    // 同名歌曲区分正版：热度高的排前面（null 沉底）
+    if (mounted && results != null) {
+      setState(() {
+        results!.sort((a, b) => (b.hot ?? -1).compareTo(a.hot ?? -1));
+      });
     }
   }
 
@@ -167,9 +176,15 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                             style: TextStyle(color: Colors.grey))))
                 : ListView.builder(
                     itemCount: results!.length,
+                    // 同名歌曲多：热度高的排前面（原曲通常热度最高）
                     itemBuilder: (context, i) {
                       final r = results![i];
                       final state = jobs['${r.provider}:${r.id}'] ?? jobs['${r.title} - ${r.artist}'];
+                      final hotBadge = r.hot == null
+                          ? ''
+                          : (r.provider == 'netease'
+                              ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
+                              : ' · 播放${r.hot}');
                       return ListTile(
                         dense: true,
                         leading: Icon(
@@ -180,9 +195,14 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                             maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 14)),
                         subtitle: Text(
-                            '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""} · ${r.provider}',
+                            '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge · ${r.provider}',
                             maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                            style: TextStyle(
+                                fontSize: 11,
+                                // 正版原曲绿字醒目；其余灰
+                                color: r.provider == 'netease' && (r.hot ?? 0) >= 95
+                                    ? Colors.green.shade700
+                                    : Colors.grey.shade500)),
                         trailing: state == 'downloading'
                             ? const SizedBox(
                                 width: 20, height: 20,
