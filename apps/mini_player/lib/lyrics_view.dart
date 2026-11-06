@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:flutter/material.dart';
 
+import 'audio_handler.dart';
 import 'subsonic.dart';
 
 /// 歌词行：毫秒时间戳 + 文本。
