@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'list_store.dart';
+import 'playlist_page.dart';
 import 'search_download.dart';
 import 'subsonic.dart';
 
@@ -242,6 +243,7 @@ class _HomePageState extends State<HomePage> {
                   child: ReorderableListView.builder(
                     itemCount: list.length,
                     onReorder: _reorder,
+                    scrollController: _scroll, // 绑定滚动监听（缺失导致回跳判定失灵）
                     proxyDecorator: (child, index, anim) => ScaleTransition(
                       scale: Tween(begin: 1.0, end: 1.05).animate(anim),
                       child: Material(
@@ -277,6 +279,11 @@ class _HomePageState extends State<HomePage> {
                           onTap: () {
                             // 直接播放，不跳详情页（详情走底部迷你条）
                             widget.handler.playNow(list, i);
+                          },
+                          onLongPress: () {
+                            // 长按行 → 加入歌单（QQ 音乐式弹层）
+                            showAddToPlaylist(context, widget.client,
+                                widget.handler, song.id);
                           },
                         ),
                       );
@@ -351,6 +358,7 @@ class SongTile extends StatelessWidget {
   final Song song;
   final Subsonic client;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool starred;
   final VoidCallback? onStar;
 
@@ -361,6 +369,7 @@ class SongTile extends StatelessWidget {
       required this.song,
       required this.client,
       required this.onTap,
+      this.onLongPress,
       this.starred = false,
       this.onStar,
       this.trailing});
@@ -405,6 +414,7 @@ class SongTile extends StatelessWidget {
             ],
           ),
       onTap: onTap,
+      onLongPress: onLongPress,
     );
   }
 }

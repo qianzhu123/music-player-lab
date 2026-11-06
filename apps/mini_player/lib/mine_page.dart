@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
+import 'playlist_page.dart';
 import 'subsonic.dart';
 
 String _fmtDuration(int secs) {
@@ -129,6 +130,15 @@ class _MinePageState extends State<MinePage> {
                 title: Text('收藏 (${starred!.length})'),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => StarredListPage(
+                        client: widget.client, handler: widget.handler))),
+              ),
+              ListTile(
+                leading: const Icon(Icons.queue_music, color: Color(0xFF7C4DFF)),
+                title: const Text('歌单'),
+                subtitle: const Text('创建歌单，从曲库添加歌曲',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => PlaylistListPage(
                         client: widget.client, handler: widget.handler))),
               ),
               ListTile(

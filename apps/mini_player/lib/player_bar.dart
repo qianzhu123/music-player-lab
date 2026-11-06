@@ -2,6 +2,8 @@ import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'lyrics_view.dart';
+import 'playlist_page.dart';
 import 'subsonic.dart';
 /// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
@@ -23,9 +25,13 @@ class PlayerFull extends StatefulWidget {
 }
 
 class _PlayerFullState extends State<PlayerFull> {
+  // 点封面切换：大封面 ↔ 歌词滚动
+  bool _showLyrics = false;
+
   @override
   Widget build(BuildContext context) {
     final handler = playerHandlerRef!;
+    final client = handler.client;
     return StreamBuilder<asvc.MediaItem?>(
       stream: handler.mediaItem,
       builder: (context, mi) {
@@ -36,8 +42,19 @@ class _PlayerFullState extends State<PlayerFull> {
               backgroundColor: Colors.transparent,
               leading: BackButton(color: Colors.white),
             ),
-            const Spacer(),
-            _BigCover(item: item),
+            Expanded(
+              flex: 5,
+              child: _showLyrics
+                  ? (client != null && item?.id != null
+                      ? LyricsView(client: client, handler: handler)
+                      : const Center(
+                          child: Text('暂无歌词',
+                              style: TextStyle(color: Colors.grey))))
+                  : GestureDetector(
+                      onTap: () => setState(() => _showLyrics = true),
+                      child: _BigCover(item: item),
+                    ),
+            ),
             const SizedBox(height: 24),
             Text(item?.title ?? '',
                 style: const TextStyle(
@@ -47,8 +64,34 @@ class _PlayerFullState extends State<PlayerFull> {
             Text(item?.artist ?? '',
                 style: TextStyle(color: Colors.grey.shade400, fontSize: 14)),
             const SizedBox(height: 8),
-            // 收藏红心（与首页/收藏页同一数据源）
-            _FavoriteButton(songId: item?.id),
+            // 收藏红心 + 加入歌单 + 歌词/封面切换
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _FavoriteButton(songId: item?.id),
+                // 加入歌单（QQ 音乐式：弹层选歌单 / 新建）
+                if (item?.id != null && playerHandlerRef!.client != null)
+                  IconButton(
+                    iconSize: 26,
+                    icon: Icon(Icons.playlist_add,
+                        color: Colors.grey.shade400),
+                    tooltip: '加入歌单',
+                    onPressed: () => showAddToPlaylist(
+                        context,
+                        playerHandlerRef!.client!,
+                        handler,
+                        item!.id!),
+                  ),
+                // 歌词 ↔ 封面切换（点封面也能进歌词）
+                IconButton(
+                  iconSize: 26,
+                  icon: Icon(_showLyrics ? Icons.image_outlined : Icons.lyrics,
+                      color: Colors.grey.shade400),
+                  tooltip: _showLyrics ? '看封面' : '看歌词',
+                  onPressed: () => setState(() => _showLyrics = !_showLyrics),
+                ),
+              ],
+            ),
             const Spacer(),
             const _SeekRow(),
             Row(

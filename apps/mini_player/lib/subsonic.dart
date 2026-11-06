@@ -157,6 +157,24 @@ class Subsonic {
     } catch (_) {}
   }
 
+  /// 同步歌词（毫秒时间戳行）。无歌词/解析失败返回空表。
+  /// Navidrome 0.64+ 支持 OpenSubsonic getLyricsBySongId（.lrc 已解析成结构化行）。
+  Future<List<({int startMs, String text})>> lyrics(String songId) async {
+    final r = await _get('getLyricsBySongId.view', {'id': songId});
+    final resp = _unwrap(r);
+    final structured = resp['lyricsList']?['structuredLyrics'] as List? ?? [];
+    if (structured.isEmpty) return [];
+    final sl = structured[0] as Map<String, dynamic>;
+    final lines = sl['line'] as List? ?? [];
+    return lines
+        .whereType<Map<String, dynamic>>()
+        .map((l) => (
+              startMs: (l['start'] ?? 0) as int,
+              text: (l['value'] ?? '') as String,
+            ))
+        .toList();
+  }
+
   // ---- persisted settings -------------------------------------------------
   static Future<void> saveConn(String server, String user, String password) async {
     final sp = await SharedPreferences.getInstance();
