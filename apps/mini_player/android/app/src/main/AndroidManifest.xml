@@ -41,6 +41,19 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
+        <!-- open_filex: share downloaded APK with the system installer in-place
+             (without this, opening an APK falls back to browser install).
+             Authority must match open_filex: <pkg>.fileProvider.com.crazecoder.openfile -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileProvider.com.crazecoder.openfile"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/provider_paths" />
+        </provider>
+
         <!-- audio_service: background playback service + notification receivers -->
         <service
             android:name="com.ryanheise.audioservice.AudioService"

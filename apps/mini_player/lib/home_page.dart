@@ -22,6 +22,14 @@ class _HomePageState extends State<HomePage> {
   String filter = '';
   Set<String> starredIds = {};
   final ScrollController _scroll = ScrollController();
+  final TextEditingController _filterCtrl = TextEditingController(); // 搜索框（X 清空用）
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _filterCtrl.dispose();
+    super.dispose();
+  }
   // 每行 key → 上下文，用于滚动定位
   final Map<String, GlobalKey> _rowKeys = {};
   // 当前正在闪烁高亮的歌曲 id（边框闪两下）
@@ -247,11 +255,23 @@ class _HomePageState extends State<HomePage> {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   child: TextField(
                     onChanged: (v) => setState(() => filter = v),
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
+                    controller: _filterCtrl,
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
                       hintText: '搜歌名 / 歌手',
                       isDense: true,
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      // 有内容才显示 X：点击清空并恢复完整列表
+                      suffixIcon: filter.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close, size: 20),
+                              tooltip: '清空',
+                              onPressed: () {
+                                _filterCtrl.clear();
+                                setState(() => filter = '');
+                              },
+                            ),
                     ),
                   ),
                 ),

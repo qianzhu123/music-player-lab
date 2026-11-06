@@ -167,12 +167,24 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                 Expanded(
                   child: TextField(
                     controller: kw,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
                       hintText: '歌名 / 歌手（咪咕 + 网易云）',
                       isDense: true,
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      // 有内容才显示 X：点击清空搜索框
+                      suffixIcon: kw.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close, size: 20),
+                              tooltip: '清空',
+                              onPressed: () {
+                                kw.clear();
+                                setState(() {}); // 隐藏 X
+                              },
+                            ),
                     ),
+                    onChanged: (_) => setState(() {}), // 文本变化时刷新 X 显隐
                     onSubmitted: (_) => _search(),
                   ),
                 ),

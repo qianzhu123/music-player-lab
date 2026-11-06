@@ -43,3 +43,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // FileProvider manifest declaration for open_filex (APK self-update)
+    implementation("androidx.core:core:1.13.1")
+}
