@@ -101,6 +101,8 @@ class Subsonic {
       final list = resp['searchResult3']['song'] as List? ?? [];
       final songs =
           list.map((s) => Song.fromJson(s, server, user, password)).toList();
+      // 服务端返回顺序不稳定：按入库时间倒排（新下载的在前），稳定且符合直觉
+      songs.sort((a, b) => (b.created ?? '').compareTo(a.created ?? ''));
       // 缓存整表（离线回退用）
       try {
         final sp = await SharedPreferences.getInstance();
@@ -220,6 +222,7 @@ class Song {
   final String id, title, artist, album;
   final String? coverId;
   final int? duration; // seconds
+  final String? created; // ISO 入库时间（Navidrome search3 返回，新歌排序用）
   final String streamUrl;
 
   Song({
@@ -229,6 +232,7 @@ class Song {
     required this.album,
     this.coverId,
     this.duration,
+    this.created,
     required this.streamUrl,
   });
 
@@ -243,6 +247,7 @@ class Song {
       album: (s['album'] ?? '') as String,
       coverId: s['coverArt'] as String?,
       duration: s['duration'] as int?,
+      created: s['created'] as String?,
       streamUrl: stream,
     );
   }
@@ -254,5 +259,6 @@ class Song {
         'album': album,
         if (coverId != null) 'coverArt': coverId,
         if (duration != null) 'duration': duration,
+        if (created != null) 'created': created,
       };
 }

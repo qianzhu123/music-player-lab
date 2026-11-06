@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,8 +28,9 @@ import ingest  # noqa: E402  (reuse search/download/tag pipeline)
 
 LIB = ROOT / "library"
 
-# job registry: id -> {name, state}
+# job registry: id -> {name, state}; 完成时间戳（GC 用）
 _jobs: dict[str, dict] = {}
+_job_done_at: dict[str, float] = {}
 _lock = threading.Lock()
 
 
@@ -44,10 +46,23 @@ def _run_download(provider: str, pick: dict):
         dest = ingest.download_one(pick, ingest.PROVIDERS[provider], LIB)
         with _lock:
             _jobs[key]["state"] = "done" if dest else "failed"
+            _job_done_at[key] = time.time()
     except Exception as e:
         print(f"[job {key}] error: {e}")
         with _lock:
             _jobs[key]["state"] = "failed"
+            _job_done_at[key] = time.time()
+
+
+def _gc_jobs():
+    """终态任务保留 90 秒后清除：避免"已下载"对号永远挂着（文件删了重搜还对号）。"""
+    with _lock:
+        stale = [k for k, v in _jobs.items()
+                 if v["state"] in ("done", "failed")
+                 and time.time() - _job_done_at.get(k, 0) > 90]
+        for k in stale:
+            _jobs.pop(k, None)
+            _job_done_at.pop(k, None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,8 +101,12 @@ class Handler(BaseHTTPRequestHandler):
                     out.append(r)
             self._send(200, {"results": out})
         elif u.path == "/status":
+            _gc_jobs()
             with _lock:
-                self._send(200, {"jobs": list(_jobs.values())[-50:]})
+                self._send(200, {"jobs": [
+                    {"key": k, "name": v["name"], "state": v["state"]}
+                    for k, v in _jobs.items()
+                ][-50:]})
         else:
             self._send(404, {"error": "not found"})
 

@@ -130,13 +130,14 @@ class _HomePageState extends State<HomePage> {
     }
     final hidden = await ListStore.hiddenIds();
     final order = await ListStore.customOrder();
-    // hide trashed, then apply saved custom order
+    // hide trashed, then apply saved custom order.
+    // 不在排序列表里的歌（新下载入库）排在最前面，且新的在前（后下的越新）。
     final visible = s.where((x) => !hidden.contains(x.id)).toList();
     visible.sort((a, b) {
       final ia = order.indexOf(a.id), ib = order.indexOf(b.id);
       if (ia == -1 && ib == -1) return 0;
-      if (ia == -1) return 1; // unknown ids sink to the end
-      if (ib == -1) return -1;
+      if (ia == -1) return -1; // unknown (newly downloaded) go to the very top
+      if (ib == -1) return 1;
       return ia.compareTo(ib);
     });
     if (mounted) setState(() => songs = visible);

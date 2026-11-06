@@ -34,7 +34,10 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   bool searching = false;
   // 下载状态：jobKey -> state (downloading/done/failed)
   Map<String, String> jobs = {};
+  Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
   Timer? _poll;
+  // 上次搜索的关键词（下拉刷新重搜用）
+  String _lastQuery = '';
 
   /// 下载服务地址：和 Navidrome 同一台电脑，端口 45332。
   String get _base {
@@ -62,16 +65,28 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       final list = (j['jobs'] as List? ?? []);
       final map = <String, String>{};
       for (final item in list) {
-        // key is not echoed back; use name matching as we re-request search
-        map['${item['name']}'] = item['state'] as String;
+        // 服务端现在直接回传 job key（provider:id），精确匹配
+        final k = '${item['key']}';
+        map[k] = item['state'] as String;
+        if (map[k] == 'done' && !_doneAt.containsKey(k)) {
+          _doneAt[k] = DateTime.now();
+        }
       }
-      if (mounted && map.isNotEmpty) setState(() => jobs = map);
+      // done 超过 90 秒的状态清除（与服务端 GC 同步）：重新搜索可再下载
+      _doneAt.removeWhere((k, t) =>
+          DateTime.now().difference(t) > const Duration(seconds: 90));
+      map.removeWhere((k, v) =>
+          (v == 'done' || v == 'failed') &&
+          DateTime.now().difference(_doneAt[k] ?? DateTime.now()) >
+              const Duration(seconds: 90));
+      if (mounted) setState(() => jobs = map);
     } catch (_) {}
   }
 
   Future<void> _search() async {
     final q = kw.text.trim();
     if (q.isEmpty) return;
+    _lastQuery = q;
     setState(() {
       searching = true;
       err = null;
@@ -112,23 +127,30 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
 
   Future<void> _download(_SearchResult r) async {
     final jobKey = '${r.provider}:${r.id}';
+    // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
+    if (jobs[jobKey] == 'downloading') return;
+    setState(() => jobs[jobKey] = 'downloading');
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('已提交下载：${r.title}')));
     try {
       final resp = await http.post(
         Uri.parse('$_base/download'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'provider': r.provider, 'id': r.id, 'kw': kw.text.trim()}),
-      ).timeout(const Duration(seconds: 15));
-      if (resp.statusCode == 200) {
-        setState(() => jobs[jobKey] = 'downloading');
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已提交下载：${r.title}（下载完在首页下拉刷新可见）')));
-      } else {
+      ).timeout(const Duration(seconds: 30));
+      if (resp.statusCode != 200) {
         setState(() => jobs[jobKey] = 'failed');
       }
     } catch (e) {
-      setState(() => jobs[jobKey] = 'failed');
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('提交失败：$e')));
+      if (mounted) {
+        setState(() => jobs[jobKey] = 'failed');
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('提交失败：$e')));
+      }
     }
   }
 
@@ -171,51 +193,71 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
             child: results == null
                 ? (searching
                     ? const Center(child: CircularProgressIndicator())
-                    : const Center(
-                        child: Text('输入关键词搜索，点下载按钮提交给电脑后台下载',
-                            style: TextStyle(color: Colors.grey))))
-                : ListView.builder(
-                    itemCount: results!.length,
-                    // 同名歌曲多：热度高的排前面（原曲通常热度最高）
-                    itemBuilder: (context, i) {
-                      final r = results![i];
-                      final state = jobs['${r.provider}:${r.id}'] ?? jobs['${r.title} - ${r.artist}'];
-                      final hotBadge = r.hot == null
-                          ? ''
-                          : (r.provider == 'netease'
-                              ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
-                              : ' · 播放${r.hot}');
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(
-                          r.provider == 'migu' ? Icons.album : Icons.music_note,
-                          color: r.provider == 'migu' ? Colors.teal : Colors.redAccent,
+                    : Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('输入关键词搜索，点下载按钮提交给电脑后台下载',
+                                style: TextStyle(color: Colors.grey)),
+                            const SizedBox(height: 8),
+                            Text('下载完成后回首页下拉刷新即可见',
+                                style: TextStyle(
+                                    color: Colors.grey.shade400, fontSize: 12)),
+                          ],
                         ),
-                        title: Text(r.title,
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 14)),
-                        subtitle: Text(
-                            '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge · ${r.provider}',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 11,
-                                // 正版原曲绿字醒目；其余灰
-                                color: r.provider == 'netease' && (r.hot ?? 0) >= 95
-                                    ? Colors.green.shade700
-                                    : Colors.grey.shade500)),
-                        trailing: state == 'downloading'
-                            ? const SizedBox(
-                                width: 20, height: 20,
-                                child: CircularProgressIndicator(strokeWidth: 2))
-                            : state == 'done'
-                                ? const Icon(Icons.check_circle, color: Colors.green)
-                                : IconButton(
-                                    icon: const Icon(Icons.download),
-                                    tooltip: '下载到曲库',
-                                    onPressed: () => _download(r),
-                                  ),
-                      );
+                      ))
+                : RefreshIndicator(
+                    // 下拉刷新：重发上次搜索（下载完成的歌入库后回首页看）
+                    onRefresh: () async {
+                      if (_lastQuery.isNotEmpty) {
+                        kw.text = _lastQuery;
+                        await _search();
+                      }
                     },
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      itemCount: results!.length,
+                      // 同名歌曲多：热度高的排前面（原曲通常热度最高）
+                      itemBuilder: (context, i) {
+                        final r = results![i];
+                        final state = jobs['${r.provider}:${r.id}'] ?? jobs['${r.title} - ${r.artist}'];
+                        final hotBadge = r.hot == null
+                            ? ''
+                            : (r.provider == 'netease'
+                                ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
+                                : ' · 播放${r.hot}');
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            r.provider == 'migu' ? Icons.album : Icons.music_note,
+                            color: r.provider == 'migu' ? Colors.teal : Colors.redAccent,
+                          ),
+                          title: Text(r.title,
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14)),
+                          subtitle: Text(
+                              '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge · ${r.provider}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  // 正版原曲绿字醒目；其余灰
+                                  color: r.provider == 'netease' && (r.hot ?? 0) >= 95
+                                      ? Colors.green.shade700
+                                      : Colors.grey.shade500)),
+                          trailing: state == 'downloading'
+                              ? const SizedBox(
+                                  width: 20, height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2))
+                              : state == 'done'
+                                  ? const Icon(Icons.check_circle, color: Colors.green)
+                                  : IconButton(
+                                      icon: const Icon(Icons.download),
+                                      tooltip: '下载到曲库',
+                                      onPressed: () => _download(r),
+                                    ),
+                        );
+                      },
+                    ),
                   ),
           ),
         ],
