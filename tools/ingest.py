@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from tagger import write_tags
 from provider_netease import netease_search, netease_meta, netease_url, netease_lyric
+from provider_gd import gd_search, gd_url, gd_lyric
 
 UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
@@ -156,6 +157,28 @@ PROVIDERS["netease"] = {
     "listen": lambda sid, cid, tone: _netease_listen(sid, cid, tone, NETEASE_COOKIE),
     "default_tone": "standard",
     "ext_map": {"standard": "mp3"},  # actual ext comes from URL; overridden below
+}
+
+
+def _gd_meta(pick: dict) -> dict:
+    """聚合源下载元数据：标题/歌手/专辑来自搜索结果，歌词走聚合 API。"""
+    meta = {
+        "title": pick.get("title") or "",
+        "artist": pick.get("artist") or "",
+        "album": pick.get("album") or "",
+    }
+    lrc = gd_lyric(pick["id"])
+    if lrc:
+        meta["_lrc_text"] = lrc
+    return meta
+
+
+PROVIDERS["gdstudio"] = {
+    "search": gd_search,
+    "meta": _gd_meta,
+    "listen": lambda sid, cid, tone: gd_url(sid, 320),
+    "default_tone": "gd320",
+    "ext_map": {"gd320": "mp3"},
 }
 
 

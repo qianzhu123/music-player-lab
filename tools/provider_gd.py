@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""GDStudio aggregator API client: free, no login needed.
+Search returns multi-source results (netease/joox); url gives a direct mp3 link.
+VIP-only originals may return an empty url — caller must fall back.
+"""
+from __future__ import annotations
+
+import re
+import urllib.parse
+import urllib.request
+
+import json as _json
+
+API = "https://music-api.gdstudio.xyz/api.php"
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+
+def _get(params: dict, timeout: int = 25):
+    url = API + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return _json.loads(r.read().decode("utf-8", "replace"))
+
+
+def gd_search(keyword: str, limit: int = 8) -> list[dict]:
+    """Search netease source via aggregator. Normalizes to ingest pick format."""
+    d = _get({"types": "search", "source": "netease", "name": keyword,
+              "count": limit, "pages": 1})
+    out = []
+    for r in d if isinstance(d, list) else []:
+        artists = r.get("artist") or []
+        out.append({
+            "provider": "gdstudio",
+            "id": str(r["id"]),
+            "title": r.get("name") or "",
+            "artist": " / ".join(artists) if artists else "",
+            "album": r.get("album") or "",
+            "fee": 0,
+            "hot": None,
+            # 提示下载端这是聚合源直链下载（listen 走 gd_url）
+            "contentId": "",
+            "_gd": True,
+        })
+    return out
+
+
+def gd_url(song_id: str, br: int = 320) -> str | None:
+    """Resolve a direct mp3 link. Returns None when the song has no open link."""
+    try:
+        d = _get({"types": "url", "source": "netease", "id": song_id, "br": br})
+    except Exception:
+        return None
+    url = (d or {}).get("url") or ""
+    return url or None
+
+
+def gd_lyric(song_id: str) -> str:
+    try:
+        d = _get({"types": "lyric", "source": "netease", "id": song_id})
+    except Exception:
+        return ""
+    return (d or {}).get("lyric") or ""

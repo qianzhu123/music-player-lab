@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "kw required"})
                 return
             out = []
-            for source in ("migu", "netease"):
+            for source in ("migu", "netease", "gdstudio"):
                 try:
                     results = ingest.PROVIDERS[source]["search"](kw, 8)
                 except Exception as e:
