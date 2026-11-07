@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'offline_store.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 
 /// 缓存管理页：本地离线曲库占用、全量下载、清空。
 /// 从「我的」页进入。
@@ -67,10 +68,9 @@ class _CachePageState extends State<CachePage> {
     });
     if (mounted) {
       setState(() => busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(failed == 0
-              ? '全部歌曲已缓存到手机'
-              : '完成，$failed 首下载失败（可稍后重试）')));
+      showAppToast(context, failed == 0
+          ? '全部歌曲已缓存到手机'
+          : '完成，$failed 首下载失败（可稍后重试）');
     }
   }
 
@@ -93,8 +93,7 @@ class _CachePageState extends State<CachePage> {
     if (ok == true) {
       await OfflineStore.clearAll();
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('已清空')));
+        showAppToast(context, '已清空');
       }
     }
   }

@@ -6,6 +6,7 @@ import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'playlist_page.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 
 String _fmtDuration(int secs) {
   if (secs < 60) return '$secs秒';
@@ -259,8 +260,7 @@ class _TrashPageState extends State<TrashPage> {
     await ListStore.restoreFromTrash(t.id);
     await _load();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('「${t.title}」已恢复到首页列表')));
+      showAppToast(context, '「${t.title}」已恢复到首页列表');
     }
   }
 
@@ -320,8 +320,8 @@ class _TrashPageState extends State<TrashPage> {
                                 _purge(t);
                               } else {
                                 setState(() => _pendingPurge = t.id);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('再点一次「彻底删除」确认移除「${t.title}」')));
+                                showAppToast(context,
+                                    '再点一次「彻底删除」确认移除「${t.title}」');
                               }
                             },
                           ),

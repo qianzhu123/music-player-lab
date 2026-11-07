@@ -9,6 +9,7 @@ import 'list_store.dart';
 import 'playlist_page.dart';
 import 'search_download.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 
 /// 首页：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
 class HomePage extends StatefulWidget {
@@ -129,8 +130,7 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {
       if (mounted) {
         setState(() => songs = []);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('本地无歌曲缓存：请先点顶部横条连接一次服务器')));
+        showAppToast(context, '本地无歌曲缓存：请先点顶部横条连接一次服务器');
       }
       return;
     }
@@ -185,8 +185,7 @@ class _HomePageState extends State<HomePage> {
         setState(() {
           isStar ? starredIds.add(song.id) : starredIds.remove(song.id);
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('收藏失败，请检查网络')));
+        showAppToast(context, '收藏失败，请检查网络');
       }
     }
   }
@@ -210,10 +209,10 @@ class _HomePageState extends State<HomePage> {
         order: i,
       )
     ], idsInOrder);
-    // 先关掉上一个 SnackBar，避免队列堆积显得“永不消失”
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('已删除「${song.title}」，30 天内可在「我的」中恢复'),
+    // showAppToast 内部先 clearSnackBars，不会队列堆积
+    showAppToast(
+      context,
+      '已删除「${song.title}」，30 天内可在「我的」中恢复',
       action: SnackBarAction(
         label: '撤销',
         onPressed: () async {
@@ -221,7 +220,7 @@ class _HomePageState extends State<HomePage> {
           if (mounted) _load();
         },
       ),
-    ));
+    );
     if (mounted) _load(); // 撤销后也刷新列表
   }
 

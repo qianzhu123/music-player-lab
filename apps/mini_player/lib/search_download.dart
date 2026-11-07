@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'audio_handler.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 
 /// 搜索下载页：向电脑端下载服务(45332)提交搜索/下载请求。
 /// 下载完成后 Navidrome 自动扫库，首页刷新即可见新歌。
@@ -130,11 +131,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
     if (jobs[jobKey] == 'downloading') return;
     setState(() => jobs[jobKey] = 'downloading');
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(
-          duration: const Duration(seconds: 2),
-          content: Text('已提交下载：${r.title}')));
+    showAppToast(context, '已提交下载：${r.title}');
     try {
       final resp = await http.post(
         Uri.parse('$_base/download'),
@@ -147,9 +144,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     } catch (e) {
       if (mounted) {
         setState(() => jobs[jobKey] = 'failed');
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(SnackBar(content: Text('提交失败：$e')));
+        showAppToast(context, '提交失败：$e');
       }
     }
   }

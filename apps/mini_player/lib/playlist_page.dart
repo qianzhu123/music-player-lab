@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'playlist_store.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 
 /// 添加到歌单弹层：选已有歌单 / 新建歌单（QQ 音乐式）。
 /// 用于歌曲列表行与播放详情页两个入口（按歌曲 id 添加）。
@@ -87,8 +88,7 @@ class _AddSheetState extends State<_AddSheet> {
       await PlaylistStore.addSongs(pl.id, widget.songIds!);
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('已添加到「${pl.name}」')));
+        showAppToast(context, '已添加到「${pl.name}」');
       }
     } else {
       await _load();
@@ -100,21 +100,18 @@ class _AddSheetState extends State<_AddSheet> {
       await PlaylistStore.addSongs(pl.id, widget.songIds!);
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('已添加到「${pl.name}」')));
+        showAppToast(context, '已添加到「${pl.name}」');
       }
     } else {
       // 多选模式：切到目标歌单的勾选确认
       if (selected.isEmpty) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('先勾选要添加的歌曲')));
+        showAppToast(context, '先勾选要添加的歌曲');
         return;
       }
       await PlaylistStore.addSongs(pl.id, selected.toList());
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('已添加 ${selected.length} 首到「${pl.name}」')));
+        showAppToast(context, '已添加 ${selected.length} 首到「${pl.name}」');
       }
     }
   }

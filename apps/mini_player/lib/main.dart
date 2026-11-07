@@ -6,6 +6,7 @@ import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHa
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 import 'updater.dart';
 
 Future<void> main() async {
@@ -27,11 +28,19 @@ class MiniPlayerApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
         useMaterial3: true,
+        // 提示弹窗统一悬浮在屏幕中间（不挡底部迷你播放条/标签栏）
+        snackBarTheme: const SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+          elevation: 4,
+        ),
       ),
       darkTheme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
             seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
         useMaterial3: true,
+        snackBarTheme: const SnackBarThemeData(
+          behavior: SnackBarBehavior.floating,
+        ),
       ),
       home: RootPage(handler: handler),
     );
@@ -64,9 +73,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   void _showPlayError() {
     final msg = widget.handler.playError.value;
     if (msg == null || !mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(msg)));
+    showAppToast(context, msg);
     widget.handler.playError.value = null;
   }
 
@@ -102,14 +109,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     setState(() => connecting = false);
     if (ok) {
       _checkUpdateIfDue(c.server);
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(const SnackBar(content: Text('已连接服务器')));
+      showAppToast(context, '已连接服务器');
     } else {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(SnackBar(
-            content: Text('连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi')));
+      showAppToast(context, '连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi');
     }
   }
 
