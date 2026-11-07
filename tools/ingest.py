@@ -149,7 +149,24 @@ def _netease_download_meta(pick: dict) -> dict:
     return meta
 
 
-NETEASE_COOKIE = os.environ.get("NETEASE_COOKIE", "")
+def _load_netease_cookie() -> str:
+    """MUSIC_U 登录凭证：env 优先，否则从 temp/full_cookie.txt 提取
+    （qr_login / 之前浏览器登录留下的完整 cookie 罐）。
+    VIP 歌的解锁只跟随账号实际 VIP 状态：VIP 天数内带此 cookie 即可下 VIP 曲。"""
+    env = os.environ.get("NETEASE_COOKIE", "")
+    if env:
+        return env
+    try:
+        jar = (Path(__file__).parent.parent / "temp" / "full_cookie.txt").read_text(encoding="utf-8").strip()
+        m = re.search(r"MUSIC_U=([^;]+)", jar)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+NETEASE_COOKIE = _load_netease_cookie()
 
 PROVIDERS["netease"] = {
     "search": netease_search,
