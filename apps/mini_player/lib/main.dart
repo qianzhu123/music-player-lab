@@ -60,11 +60,23 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    // 单曲播放失败提示（不跳片，让用户自己决定）
+    widget.handler.playError.addListener(_showPlayError);
+  }
+
+  void _showPlayError() {
+    final msg = widget.handler.playError.value;
+    if (msg == null || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+    widget.handler.playError.value = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.handler.playError.removeListener(_showPlayError);
     super.dispose();
   }
 

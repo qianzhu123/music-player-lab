@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'cache_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'playlist_page.dart';
@@ -153,6 +154,26 @@ class _MinePageState extends State<MinePage> {
                 subtitle: const Text('删除的歌保留 30 天，可恢复',
                     style: TextStyle(fontSize: 12)),
                 onTap: _openTrash,
+              ),
+              ListTile(
+                leading: const Icon(Icons.download_for_offline,
+                    color: Color(0xFF26A69A)),
+                title: const Text('离线缓存管理'),
+                subtitle: const Text('缓存全部歌曲到手机，离线必播',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () async {
+                  // 全量曲库：优先在线拉，失败回退本地缓存列表
+                  List<Song> songs;
+                  try {
+                    songs = await widget.client.allSongs();
+                  } catch (_) {
+                    songs = [];
+                  }
+                  if (!mounted) return;
+                  await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => CachePage(
+                          client: widget.client, songs: songs)));
+                },
               ),
               const Divider(),
               const Padding(

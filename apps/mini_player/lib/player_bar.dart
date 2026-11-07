@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'lyrics_view.dart';
 import 'playlist_page.dart';
+import 'queue_page.dart';
 import 'subsonic.dart';
 /// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
@@ -89,6 +90,13 @@ class _PlayerFullState extends State<PlayerFull> {
                       color: Colors.grey.shade400),
                   tooltip: _showLyrics ? '看封面' : '看歌词',
                   onPressed: () => setState(() => _showLyrics = !_showLyrics),
+                ),
+                // 播放队列抽屉
+                IconButton(
+                  iconSize: 26,
+                  icon: Icon(Icons.queue_music, color: Colors.grey.shade400),
+                  tooltip: '播放队列',
+                  onPressed: () => showQueueSheet(context),
                 ),
               ],
             ),

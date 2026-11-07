@@ -6,6 +6,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'offline_store.dart';
 import 'subsonic.dart';
 
 /// 播放模式：顺序 / 随机 / 单曲循环。
@@ -23,6 +24,12 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// 统计数据变化（总次数/总时长），UI 监听刷新。
   final ValueNotifier<int> statsVersion = ValueNotifier(0);
+
+  /// 队列内容变化（UI 队列抽屉监听）。
+  final ValueNotifier<int> queueVersion = ValueNotifier(0);
+
+  /// 单曲播放失败提示（UI 弹 toast 用；null=无）。
+  final ValueNotifier<String?> playError = ValueNotifier(null);
 
   Timer? _listenTimer; // 计听时长的秒级心跳
   StreamSubscription<Duration>? _posSub; // 80% 计次监听
@@ -136,7 +143,24 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> playNow(List<Song> songs, int index) async {
     songQueue = songs;
     this.index = index;
+    queueVersion.value++;
     await _playAt(index);
+  }
+
+  /// 从队列中移除一首（播放队列抽屉的删除按钮）。
+  /// 删的是当前播放曲：只移除不停止（继续播完当前流）。
+  Future<void> removeFromQueue(String songId) async {
+    final i = songQueue.indexWhere((s) => s.id == songId);
+    if (i == -1) return;
+    songQueue.removeAt(i);
+    if (i < index) index--; // 保持 index 仍指向当前曲
+    queueVersion.value++;
+  }
+
+  /// 队列里点播某首（不重建队列，只跳过去）。
+  Future<void> playFromQueue(String songId) async {
+    final i = songQueue.indexWhere((s) => s.id == songId);
+    if (i != -1) await _playAt(i);
   }
 
   Future<void> _playAt(int i) async {
@@ -153,17 +177,28 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
           : null,
     ));
+    // 本地离线曲库优先：文件在就绝对不碰网络（系统清缓存也不影响播放）
+    String? localPath;
     try {
-      // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
-      final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
-      await player.setAudioSource(source);
+      if (await OfflineStore.exists(song.id)) localPath = await OfflineStore.pathOf(song.id);
+    } catch (_) {}
+    try {
+      if (localPath != null) {
+        await player.setFilePath(localPath);
+      } else {
+        // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
+        final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
+        await player.setAudioSource(source);
+      }
       await player.play();
+      if (localPath != null) OfflineStore.touch(song.id); // LRU: 最近使用
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
-    } catch (_) {
-      // network hiccup: skip forward after a moment
-      await Future.delayed(const Duration(seconds: 1));
-      if (songQueue.isNotEmpty) await _playAt(i + 1);
+    } catch (e) {
+      // 失败不跳片：停在当前曲，弹提示让用户自己决定（否则离线点
+      // 一串没缓存的歌会静默连跳一片，最后什么都不放）。
+      playError.value = '「${song.title}」播放失败（无本地缓存且连不上服务器）';
+      debugPrint('playAt failed: $e');
     }
   }
 
