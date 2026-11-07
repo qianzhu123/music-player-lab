@@ -59,13 +59,22 @@ class _MinePageState extends State<MinePage> {
 
   Future<void> _load() async {
     await ListStore.purgeExpired();
-    // 服务器数据（收藏/最近播放）离线拿不到：置空集，本地统计照常显示
+    // 服务器数据（收藏/最近播放）未连接时直接跳过：本地统计照常显示，
+    // 绝不等网络超时（离线秒开）。
     Set<String> st = {};
     List<Song> rc = [];
-    try {
-      st = await widget.client.starredIds();
-      rc = await widget.client.recentlyPlayed();
-    } catch (_) {}
+    if (widget.client.online) {
+      try {
+        st = await widget.client.starredIds();
+        rc = await widget.client.recentlyPlayed();
+      } catch (_) {}
+    } else {
+      // 离线：收藏/最近播放用本地缓存的数据渲染（若曾缓存过）
+      try {
+        final all = await widget.client.allSongs();
+        rc = all.take(0).toList(); // 最近播放服务器侧数据，离线置空即可
+      } catch (_) {}
+    }
     final pc = await AudioHandler.allPlayCounts();
     final tc = await AudioHandler.totalPlayCount();
     final ls = await AudioHandler.listenSeconds();
@@ -162,7 +171,7 @@ class _MinePageState extends State<MinePage> {
                 subtitle: const Text('缓存全部歌曲到手机，离线必播',
                     style: TextStyle(fontSize: 12)),
                 onTap: () async {
-                  // 全量曲库：优先在线拉，失败回退本地缓存列表
+                  // 全量曲库：在线拉，离线回退本地缓存列表
                   List<Song> songs;
                   try {
                     songs = await widget.client.allSongs();

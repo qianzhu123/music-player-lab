@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'list_store.dart';
 import 'playlist_page.dart';
@@ -121,12 +124,13 @@ class _HomePageState extends State<HomePage> {
     await ListStore.purgeExpired();
     List<Song> s;
     try {
-      s = await widget.client.allSongs(); // 离线时内部回退缓存；从未缓存过才抛
+      // online=false 时内部直接回退本地缓存（毫秒级），绝不傻等网络
+      s = await widget.client.allSongs();
     } catch (_) {
       if (mounted) {
         setState(() => songs = []);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('离线且无缓存：请联网后打开一次')));
+            content: Text('本地无歌曲缓存：请先点顶部横条连接一次服务器')));
       }
       return;
     }
@@ -136,18 +140,10 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {
       starredIds = {};
     }
+    // 隐藏回收站里的歌。排序不再本地覆盖：allSongs 已按服务端顺序
+    // （电脑管理页拖动的顺序）排好，本地顺序表彻底退役，两端一致。
     final hidden = await ListStore.hiddenIds();
-    final order = await ListStore.customOrder();
-    // hide trashed, then apply saved custom order.
-    // 不在排序列表里的歌（新下载入库）排在最前面，且新的在前（后下的越新）。
     final visible = s.where((x) => !hidden.contains(x.id)).toList();
-    visible.sort((a, b) {
-      final ia = order.indexOf(a.id), ib = order.indexOf(b.id);
-      if (ia == -1 && ib == -1) return 0;
-      if (ia == -1) return -1; // unknown (newly downloaded) go to the very top
-      if (ib == -1) return 1;
-      return ia.compareTo(ib);
-    });
     if (mounted) setState(() => songs = visible);
     // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
@@ -160,7 +156,21 @@ class _HomePageState extends State<HomePage> {
     final song = list.removeAt(oldI);
     list.insert(newI, song);
     setState(() => songs = list);
+    // 本地 + 服务端双写：电脑管理页和手机保持同一份顺序
     ListStore.saveOrder(list.map((s) => s.id).toList());
+    if (widget.client.online) _pushOrderToServer(list);
+  }
+
+  /// 把手机上的顺序推给电脑下载服务（fire-and-forget，失败不打扰）。
+  Future<void> _pushOrderToServer(List<Song> list) async {
+    try {
+      final u = Uri.parse(widget.client.server);
+      final base = '${u.scheme}://${u.host}:45332';
+      await http.post(Uri.parse('$base/order'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'order': list.map((s) => s.id).toList()}))
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   Future<void> _toggleStar(Song song) async {
@@ -276,10 +286,14 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 Expanded(
-                  child: ReorderableListView.builder(
+                  child: RefreshIndicator(
+                    // 下拉刷新：重拉列表（在线=服务端顺序+新歌；离线=本地缓存）
+                    onRefresh: _load,
+                    child: ReorderableListView.builder(
                     itemCount: list.length,
                     onReorder: _reorder,
                     scrollController: _scroll, // 绑定滚动监听（缺失导致回跳判定失灵）
+                    physics: const AlwaysScrollableScrollPhysics(),
                     proxyDecorator: (child, index, anim) => ScaleTransition(
                       scale: Tween(begin: 1.0, end: 1.05).animate(anim),
                       child: Material(
@@ -360,6 +374,7 @@ class _HomePageState extends State<HomePage> {
                         child: row,
                       );
                     },
+                  ),
                   ),
                 ),
               ],

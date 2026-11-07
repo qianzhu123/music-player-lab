@@ -13,6 +13,10 @@ class Subsonic {
   final String client = 'mini_player';
   final String apiVersion = '1.16.1';
 
+  /// 当前是否已连接服务器（手动连接成功置 true）。
+  /// 未连接时所有请求直接走本地缓存回退，不再傻等网络超时。
+  bool online = false;
+
   Subsonic({required this.server, required this.user, required this.password});
 
   Map<String, String> _params([Map<String, String>? extra]) {
@@ -32,7 +36,7 @@ class Subsonic {
   }
 
   Future<http.Response> _get(String endpoint, [Map<String, String>? extra]) {
-    return http.get(_uri(endpoint, extra)).timeout(const Duration(seconds: 15));
+    return http.get(_uri(endpoint, extra)).timeout(const Duration(seconds: 6));
   }
 
   dynamic _unwrap(http.Response r) {
@@ -88,8 +92,10 @@ class Subsonic {
   }
 
   /// Full song list (all songs in library, via search3 with empty query).
-  /// 成功后缓存到本地；离线/请求失败时回退缓存（离线也能看列表+播已缓存歌曲）。
+  /// 未连接/离线直接回退本地缓存（不碰网络）；在线成功后刷新缓存。
+  /// 成功后还会同步一次服务端排序（电脑管理页拖的顺序以服务端为准）。
   Future<List<Song>> allSongs() async {
+    if (!online) return _cachedSongs();
     try {
       final r = await _get('search3.view', {
         'query': '',
@@ -101,26 +107,85 @@ class Subsonic {
       final list = resp['searchResult3']['song'] as List? ?? [];
       final songs =
           list.map((s) => Song.fromJson(s, server, user, password)).toList();
-      // 服务端返回顺序不稳定：按入库时间倒排（新下载的在前），稳定且符合直觉
-      songs.sort((a, b) => (b.created ?? '').compareTo(a.created ?? ''));
-      // 缓存整表（离线回退用）
+      // 服务端顺序（电脑管理页拖动保存的）：拉取并缓存，离线也能按它排
+      await syncServerOrder();
+      final serverOrder = await serverOrderIds();
+      if (serverOrder.isNotEmpty) {
+        final idx = {for (var i = 0; i < serverOrder.length; i++) serverOrder[i]: i};
+        songs.sort((a, b) {
+          final ia = idx[a.id], ib = idx[b.id];
+          // 已排序的按服务端位置；新入库的不在表里按入库时间新→旧放最前
+          if (ia == null && ib == null) {
+            return (b.created ?? '').compareTo(a.created ?? '');
+          }
+          if (ia == null) return -1;
+          if (ib == null) return 1;
+          return ia.compareTo(ib);
+        });
+      } else {
+        songs.sort((a, b) => (b.created ?? '').compareTo(a.created ?? ''));
+      }
+      // 缓存整表（离线回退用）——连同排好序的顺序一起
       try {
         final sp = await SharedPreferences.getInstance();
         await sp.setString('songs_cache_json',
             jsonEncode(songs.map((s) => s.toJson()).toList()));
+        await sp.setStringList('songs_cache_order',
+            songs.map((s) => s.id).toList());
       } catch (_) {}
       return songs;
     } catch (_) {
-      // 离线回退：上次成功拉到的全量列表
-      final sp = await SharedPreferences.getInstance();
-      final raw = sp.getString('songs_cache_json');
-      if (raw == null) rethrow;
-      final arr = jsonDecode(raw) as List;
-      return arr
-          .map((j) =>
-              Song.fromJson(j as Map<String, dynamic>, server, user, password))
-          .toList();
+      return _cachedSongs();
     }
+  }
+
+  /// 本地缓存的全量列表（含上次保存的服务端顺序）。
+  Future<List<Song>> _cachedSongs() async {
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString('songs_cache_json');
+    if (raw == null) {
+      throw Exception('no songs cached yet');
+    }
+    final arr = jsonDecode(raw) as List;
+    final songs = arr
+        .map((j) =>
+            Song.fromJson(j as Map<String, dynamic>, server, user, password))
+        .toList();
+    // 按缓存的顺序排（= 上次在线时的服务端顺序）
+    final order = sp.getStringList('songs_cache_order') ?? const [];
+    if (order.isNotEmpty) {
+      final idx = {for (var i = 0; i < order.length; i++) order[i]: i};
+      songs.sort((a, b) {
+        final ia = idx[a.id], ib = idx[b.id];
+        if (ia == null && ib == null) return 0;
+        if (ia == null) return -1;
+        if (ib == null) return 1;
+        return ia.compareTo(ib);
+      });
+    }
+    return songs;
+  }
+
+  /// 从下载服务(45332)拉服务端排序表。失败静默（排序不是关键功能）。
+  Future<void> syncServerOrder() async {
+    try {
+      final u = Uri.parse(server);
+      final base = '${u.scheme}://${u.host}:45332';
+      final r = await http.get(Uri.parse('$base/order'))
+          .timeout(const Duration(seconds: 5));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      final order = (j['order'] as List? ?? []).cast<String>();
+      if (order.isNotEmpty) {
+        final sp = await SharedPreferences.getInstance();
+        await sp.setStringList('server_song_order', order);
+      }
+    } catch (_) {}
+  }
+
+  /// 服务端排序表（最近一次成功同步的）。
+  Future<List<String>> serverOrderIds() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getStringList('server_song_order') ?? const [];
   }
 
   /// Random sample for first-open when library is big.

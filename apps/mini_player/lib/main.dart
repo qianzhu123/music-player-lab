@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:open_filex/open_filex.dart';
@@ -27,12 +25,12 @@ class MiniPlayerApp extends StatelessWidget {
     return MaterialApp(
       title: 'Mini Player',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF7C4DFF)),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
         useMaterial3: true,
       ),
       darkTheme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF7C4DFF), brightness: Brightness.dark),
+            seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
         useMaterial3: true,
       ),
       home: RootPage(handler: handler),
@@ -50,17 +48,16 @@ class RootPage extends StatefulWidget {
 
 class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   Subsonic? client;
-  bool ready = false;
-  bool offline = false; // 有保存连接但 ping 不通：离线模式，仍可播缓存
-  int tab = 0;
+  /// 连接状态：app 启动绝不自动连服务器——本地缓存直接进主界面，
+  /// 「连接」按钮手动触发；连接后搜索下载/收藏/更新检查才可用。
+  bool connecting = false;
   DateTime _lastUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _load();
-    // 单曲播放失败提示（不跳片，让用户自己决定）
+    _loadSaved(); // 只读已存连接信息，不 ping
     widget.handler.playError.addListener(_showPlayError);
   }
 
@@ -80,43 +77,39 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// 回到前台时也检查更新（上次检查 ≥ 1 小时前才查，别烦人）。
-  /// 之前只在冷启动查，app 挂在后台被切回来永远不弹更新框。
+  /// 回前台：已连接时静默检查更新。未连接不打扰（连接是显式动作）。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && ready && client != null) {
+    if (state == AppLifecycleState.resumed && client != null) {
       _checkUpdateIfDue(client!.server);
-      // 回前台时若处于离线，静默重试连接（网络恢复自动回到在线模式）
-      if (offline) _retryConnect();
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _loadSaved() async {
     final c = await Subsonic.load();
-    if (c == null) {
-      // 从未登录过：必须先登录（唯一的强制登录场景）
-      if (mounted) setState(() {}); // show login form
-      return;
-    }
-    // 有保存的连接：直接进主界面，ping 只用来标离线，不再拦住入口
-    widget.handler.client = c; // scrobble + 封面需要 client
-    if (mounted) {
-      setState(() {
-        client = c;
-        ready = true;
-        offline = false;
-      });
-      _checkUpdateIfDue(c.server); // after UI is usable; never blocks
-    }
-    final ok = await c.ping();
-    if (!ok && mounted) setState(() => offline = true);
+    if (c == null) return; // 从未登录过：显示连接按钮页
+    widget.handler.client = c;
+    if (mounted) setState(() => client = c);
   }
 
-  Future<void> _retryConnect() async {
+  /// 手动连接：ping 成功才算连上（offline 标志消除），成功后顺带检查更新。
+  Future<void> _connect() async {
     final c = client;
-    if (c == null) return;
-    if (await c.ping()) {
-      if (mounted) setState(() => offline = false);
+    if (c == null || connecting) return;
+    setState(() => connecting = true);
+    final ok = await c.ping();
+    if (!mounted) return;
+    setState(() => connecting = false);
+    if (ok) {
+      _checkUpdateIfDue(c.server);
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(const SnackBar(content: Text('已连接服务器')));
+    } else {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(
+            content: Text('连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi')));
     }
   }
 
@@ -139,28 +132,44 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!ready) {
+    if (client == null) {
       return LoginPage(onOk: (c) => setState(() {
         widget.handler.client = c;
         client = c;
-        ready = true;
-        offline = false;
       }));
     }
+    final connected = client!.online;
     return Scaffold(
       body: Column(
         children: [
-          // 离线模式提示条：不拦操作，只说明当前状态
-          if (offline)
+          // 未连接提示条：点击即连接（连接是显式动作，不自动骚扰）
+          if (!connected)
             Material(
-              color: Colors.orange.shade700,
-              child: const SizedBox(
-                width: double.infinity,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 6),
-                  child: Text('离线模式：可播放已缓存歌曲，联网后自动恢复',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white, fontSize: 12)),
+              color: const Color(0xFF6750FF),
+              child: InkWell(
+                onTap: connecting ? null : _connect,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (connecting)
+                          const SizedBox(
+                              width: 12, height: 12,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                        else
+                          const Icon(Icons.cloud_off, size: 14, color: Colors.white),
+                        const SizedBox(width: 6),
+                        Text(
+                          connecting ? '连接中…' : '离线播放中 · 点此连接电脑曲库',
+                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -193,6 +202,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       ),
     );
   }
+
+  int tab = 0;
 }
 
 class LoginPage extends StatefulWidget {
@@ -222,6 +233,7 @@ class _LoginPageState extends State<LoginPage> {
     );
     try {
       await c.pingChecked();
+      c.online = true;
       await Subsonic.saveConn(c.server, c.user, c.password);
       widget.onOk(c);
     } catch (e) {
@@ -235,7 +247,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Mini Player 登录')),
+      appBar: AppBar(title: const Text('Mini Player 连接')),
       body: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
