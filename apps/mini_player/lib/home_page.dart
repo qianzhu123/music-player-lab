@@ -15,7 +15,18 @@ import 'toast.dart';
 class HomePage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
-  const HomePage({super.key, required this.client, required this.handler});
+  /// 连接状态由 RootPage 持有（连接动作也在那里），这里只做展示与触发。
+  final bool connected;
+  final bool connecting;
+  final VoidCallback onConnect;
+  const HomePage({
+    super.key,
+    required this.client,
+    required this.handler,
+    required this.connected,
+    required this.connecting,
+    required this.onConnect,
+  });
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -49,6 +60,21 @@ class _HomePageState extends State<HomePage> {
     // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
     widget.handler.mediaItem.listen(_onNowPlayingChanged);
     _scroll.addListener(_updateOffscreen);
+    // 从离线变为已连接（点了连接按钮）后自动重载列表，拿到服务端顺序
+    _wasConnected = widget.connected;
+  }
+
+  bool _wasConnected = true;
+
+  @override
+  void didUpdateWidget(covariant HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_wasConnected && widget.connected) {
+      _wasConnected = widget.connected;
+      _load();
+    } else {
+      _wasConnected = widget.connected;
+    }
   }
 
   void _onNowPlayingChanged(asvc.MediaItem? item) {
@@ -130,7 +156,7 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {
       if (mounted) {
         setState(() => songs = []);
-        showAppToast(context, '本地无歌曲缓存：请先点顶部横条连接一次服务器');
+        showAppToast(context, '本地无歌曲缓存：请先点右上角连接按钮连接一次服务器');
       }
       return;
     }
@@ -234,8 +260,43 @@ class _HomePageState extends State<HomePage> {
         .toList();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('我的音乐'),
+        // 标题右侧的「离线」小标识：只在未连接时出现
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('我的音乐'),
+            if (!widget.connected) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '离线',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
+          // 连接按钮：未连接时才显示，放在搜索下载按钮左侧
+          if (!widget.connected)
+            IconButton(
+              icon: widget.connecting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_off),
+              tooltip: widget.connecting ? '连接中…' : '连接电脑曲库',
+              onPressed: widget.connecting ? null : widget.onConnect,
+            ),
           IconButton(
             icon: const Icon(Icons.cloud_download_outlined),
             tooltip: '搜索下载新歌',

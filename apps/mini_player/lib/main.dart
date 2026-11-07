@@ -136,40 +136,17 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     return Scaffold(
       body: Column(
         children: [
-          // 未连接提示条：点击即连接（连接是显式动作，不自动骚扰）
-          if (!connected)
-            Material(
-              color: const Color(0xFF6750FF),
-              child: InkWell(
-                onTap: connecting ? null : _connect,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (connecting)
-                          const SizedBox(
-                              width: 12, height: 12,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white))
-                        else
-                          const Icon(Icons.cloud_off, size: 14, color: Colors.white),
-                        const SizedBox(width: 6),
-                        Text(
-                          connecting ? '连接中…' : '离线播放中 · 点此连接电脑曲库',
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          // 顶部不再放横条：连接入口在首页 AppBar（下载按钮左侧），
+          // 「离线」标识显示在首页标题右侧
           Expanded(
             child: tab == 0
-                ? HomePage(client: client!, handler: widget.handler)
+                ? HomePage(
+                    client: client!,
+                    handler: widget.handler,
+                    connected: connected,
+                    connecting: connecting,
+                    onConnect: _connect,
+                  )
                 : MinePage(client: client!, handler: widget.handler),
           ),
         ],
