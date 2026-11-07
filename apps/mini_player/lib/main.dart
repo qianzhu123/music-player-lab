@@ -103,6 +103,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => connecting = false);
     if (ok) {
+      // 关键：ping 成功后必须翻转 online 标志，否则连接按钮和
+      // 「离线」徽标永远不消失（v2.9.4 漏了这一步）
+      setState(() => c.online = true);
       _checkUpdateIfDue(c.server);
       showAppToast(context, '已连接服务器');
     } else {
