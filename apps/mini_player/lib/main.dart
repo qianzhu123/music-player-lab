@@ -28,19 +28,11 @@ class MiniPlayerApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
         useMaterial3: true,
-        // 提示弹窗统一悬浮在屏幕中间（不挡底部迷你播放条/标签栏）
-        snackBarTheme: const SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-          elevation: 4,
-        ),
       ),
       darkTheme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
             seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
         useMaterial3: true,
-        snackBarTheme: const SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-        ),
       ),
       home: RootPage(handler: handler),
     );
