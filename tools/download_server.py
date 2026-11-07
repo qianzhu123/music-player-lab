@@ -176,7 +176,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
-        if u.path == "/health":
+        if u.path == "/" or u.path == "/admin" or u.path == "/admin/":
+            body = ADMIN_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path == "/health":
             self._send(200, {"ok": True})
         elif u.path == "/library":
             order = _load_order()
