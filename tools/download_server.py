@@ -396,9 +396,9 @@ header .sub{font-size:12px;opacity:.85;margin-top:3px}
 .stat{font-size:12px;color:var(--sub);padding:2px 10px 10px}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2b2b38;color:#fff;padding:10px 20px;border-radius:24px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;max-width:86%;z-index:20}
 #toast.show{opacity:.96;transform:translateX(-50%) translateY(0)}
-.sheet{position:fixed;inset:0;background:rgba(20,20,35,.45);z-index:15;display:none;align-items:flex-end;justify-content:center}
+.sheet{position:fixed;inset:0;background:rgba(20,20,35,.45);z-index:15;display:none;align-items:center;justify-content:center;padding:20px}
 .sheet.on{display:flex}
-.sheet .panel{background:var(--card);width:100%;max-width:680px;border-radius:18px 18px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));max-height:82vh;overflow:auto}
+.sheet .panel{background:var(--card);width:100%;max-width:560px;border-radius:16px;padding:18px 18px 20px;max-height:82vh;overflow:auto;box-shadow:0 8px 32px rgba(20,20,50,.25)}
 .sheet h3{margin:0 0 12px;font-size:16px}
 .sheet .close{float:right;border:0;background:none;font-size:20px;color:var(--sub);cursor:pointer;padding:2px 6px}
 #qrbox{text-align:center;padding:8px 0}
