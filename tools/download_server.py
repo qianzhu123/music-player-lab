@@ -75,6 +75,47 @@ def _nav_songs() -> list[dict]:
     return out
 
 
+def _sanitize(name: str) -> str:
+    """与 ingest.sanitize 一致：Windows 文件名非法字符替换为下划线。"""
+    return re.sub(r'[<>:"/\\|?*]', "_", name).strip()
+
+
+def _delete_song(sid: str) -> tuple[bool, str]:
+    """按 Navidrome song id 删除曲库文件（mp3 + 同名 .lrc）。
+    Navidrome 报的 path 是「歌手/专辑/歌名」虚拟结构，真实文件是平铺的
+    「歌手 - 歌名.mp3」（ingest 落盘命名），按该映射定位；删除后从
+    server_order.json 移除，让所有端列表同步消失。"""
+    if not sid:
+        return False, "missing id"
+    try:
+        server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+        q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
+                                    "c": "web_admin", "f": "json", "id": sid})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        d = json.loads(opener.open(f"{server}/rest/getSong.view?{q}", timeout=15).read())
+        song = d.get("subsonic-response", {}).get("song")
+        if not song:
+            return False, "song not found"
+        artist = _sanitize(song.get("artist", ""))
+        title = _sanitize(song.get("title", ""))
+        removed = []
+        for ext in (".mp3", ".lrc", ".flac", ".m4a"):
+            f = LIB / f"{artist} - {title}{ext}"
+            if f.exists():
+                f.unlink()
+                removed.append(f.name)
+        if not removed:
+            return False, f"file not found for {artist} - {title}"
+        # 同步清理排序表，其他端刷新后即消失
+        order = _load_order()
+        if sid in order:
+            order.remove(sid)
+            _save_order(order)
+        return True, f"已删除 {len(removed)} 个文件"
+    except Exception as e:
+        return False, f"delete failed: {e}"
+
+
 def _load_order() -> list[str]:
     try:
         return json.loads(ORDER_FILE.read_text(encoding="utf-8"))
@@ -198,6 +239,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"order": _load_order()})
             else:
                 self._send(405, {"error": "POST only"})
+        elif u.path == "/delete":
+            # DELETE /delete?id=<navidrome song id>
+            sid = (q.get("id") or [""])[0]
+            ok, msg = _delete_song(sid)
+            self._send(200 if ok else 400, {"ok": ok, "msg": msg})
         elif u.path == "/qr_start":
             global _qr_thread
             if _qr_thread is None or not _qr_thread.is_alive():
@@ -229,13 +275,6 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(500, {"error": "qrcode module missing"})
                     return
             self._send(404, {"error": "no qr session"})
-        elif u.path == "/admin":
-            body = ADMIN_PAGE.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
         elif u.path == "/search":
             kw = (q.get("kw") or [""])[0].strip()
             if not kw:
@@ -260,6 +299,16 @@ class Handler(BaseHTTPRequestHandler):
                     {"key": k, "name": v["name"], "state": v["state"]}
                     for k, v in _jobs.items()
                 ][-50:]})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        if u.path == "/delete":
+            sid = (q.get("id") or [""])[0]
+            ok, msg = _delete_song(sid)
+            self._send(200 if ok else 400, {"ok": ok, "msg": msg})
         else:
             self._send(404, {"error": "not found"})
 
@@ -311,141 +360,246 @@ class Handler(BaseHTTPRequestHandler):
 # =====================================================================
 ADMIN_PAGE = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>曲库管理</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;background:#f5f6fa;color:#222}
-header{background:#7c4dff;color:#fff;padding:12px 16px;font-size:17px;font-weight:600}
-.tabs{display:flex;background:#fff;border-bottom:1px solid #e0e0e0}
-.tabs button{flex:1;padding:10px;border:0;background:none;font-size:14px;color:#888;border-bottom:2px solid transparent;cursor:pointer}
-.tabs button.on{color:#7c4dff;border-bottom-color:#7c4dff;font-weight:600}
-.page{display:none;padding:12px;max-width:720px;margin:0 auto}
-.page.on{display:block}
-#q{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:14px}
-#results .row,#lib .row{display:flex;align-items:center;gap:8px;padding:9px 4px;border-bottom:1px solid #eee;background:#fff}
-.row .t{flex:1;min-width:0}
-.row .t b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row .t span{font-size:12px;color:#999}
-button.dl,button.del{border:0;background:#7c4dff;color:#fff;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px}
-button.del{background:#eee;color:#c33}
-button.dl[disabled]{background:#bbb}
-.drag{cursor:grab;color:#bbb;font-size:18px;padding:0 2px;user-select:none}
-.librow.dragging{opacity:.4}
-#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:8px 18px;border-radius:20px;font-size:13px;opacity:0;transition:.3s;pointer-events:none;max-width:86%}
-#toast.show{opacity:.95}
-#qrbox{text-align:center;padding:24px}
-#qrbox img{background:#fff;padding:10px;border-radius:8px;border:1px solid #ddd}
-.hint{font-size:12px;color:#999;margin:8px 0}
-.stat{font-size:12px;color:#888;padding:4px}
+:root{--pri:#6750ff;--pri-soft:#eceaff;--bg:#f6f6fb;--card:#fff;--line:#e8e8f0;--txt:#1c1c28;--sub:#8a8a99}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;margin:0;background:var(--bg);color:var(--txt)}
+header{position:sticky;top:0;z-index:5;background:linear-gradient(135deg,#6750ff,#8e7bff);color:#fff;padding:14px 18px 16px}
+header h1{margin:0;font-size:18px;font-weight:600;letter-spacing:.5px}
+header .sub{font-size:12px;opacity:.85;margin-top:3px}
+.wrap{max-width:680px;margin:0 auto;padding:12px 14px 90px}
+.card{background:var(--card);border-radius:14px;padding:4px 6px;box-shadow:0 1px 4px rgba(40,40,80,.06);margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;padding:10px 10px;border-radius:10px;transition:background .15s}
+.row:active{background:var(--pri-soft)}
+.row+.row{border-top:1px solid var(--line)}
+.cover{width:44px;height:44px;border-radius:8px;flex:none;background:linear-gradient(135deg,#d8d2ff,#b3a8ff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px;overflow:hidden}
+.cover img{width:100%;height:100%;object-fit:cover}
+.meta{flex:1;min-width:0}
+.meta b{display:block;font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta span{font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.iconbtn{border:0;background:none;color:var(--sub);padding:8px;border-radius:50%;cursor:pointer;font-size:18px;line-height:1}
+.iconbtn.del:active{color:#e53935;background:#ffebee}
+.iconbtn.drag{cursor:grab;touch-action:none;color:#c2c2d0}
+.dragging{opacity:.45;background:var(--pri-soft)!important}
+.tools{display:flex;gap:10px;margin-bottom:14px}
+.tool{flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 4px;text-align:center;font-size:12.5px;color:var(--txt);cursor:pointer;box-shadow:0 1px 3px rgba(40,40,80,.05)}
+.tool:active{background:var(--pri-soft);border-color:var(--pri)}
+.tool .ic{font-size:20px;display:block;margin-bottom:3px}
+.searchbar{display:flex;gap:8px;margin-bottom:10px}
+.searchbar input{flex:1;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:14px;background:var(--card);outline:none}
+.searchbar input:focus{border-color:var(--pri)}
+.btn{border:0;border-radius:10px;padding:10px 18px;font-size:14px;background:var(--pri);color:#fff;cursor:pointer;font-weight:500}
+.btn:disabled{background:#c5c0e8}
+.badge{font-size:10px;padding:1px 6px;border-radius:8px;background:#fff3e0;color:#e65100;margin-left:5px;vertical-align:1px}
+.stat{font-size:12px;color:var(--sub);padding:2px 10px 10px}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2b2b38;color:#fff;padding:10px 20px;border-radius:24px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;max-width:86%;z-index:20}
+#toast.show{opacity:.96;transform:translateX(-50%) translateY(0)}
+.sheet{position:fixed;inset:0;background:rgba(20,20,35,.45);z-index:15;display:none;align-items:flex-end;justify-content:center}
+.sheet.on{display:flex}
+.sheet .panel{background:var(--card);width:100%;max-width:680px;border-radius:18px 18px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));max-height:82vh;overflow:auto}
+.sheet h3{margin:0 0 12px;font-size:16px}
+.sheet .close{float:right;border:0;background:none;font-size:20px;color:var(--sub);cursor:pointer;padding:2px 6px}
+#qrbox{text-align:center;padding:8px 0}
+#qrbox img{background:#fff;padding:8px;border-radius:10px;border:1px solid var(--line)}
+.hint{font-size:12.5px;color:var(--sub);line-height:1.6;margin:0 0 12px}
+.empty{text-align:center;color:var(--sub);font-size:13px;padding:36px 0}
+.resrow{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px}
+.resrow+.resrow{border-top:1px solid var(--line)}
+.dlbtn{border:0;border-radius:8px;padding:7px 12px;font-size:12.5px;background:var(--pri);color:#fff;cursor:pointer;flex:none;min-width:52px}
+.dlbtn:disabled{background:#c5c0e8}
+.dlbtn.done{background:#e8f5e9;color:#2e7d32}
+.dlbtn.vip{background:#fff3e0;color:#e65100}
 </style>
 </head><body>
-<header>🎵 曲库管理</header>
-<div class="tabs">
-<button class="on" data-p="lib">曲库</button>
-<button data-p="dl">搜索下载</button>
-<button data-p="login">网易云登录</button>
+<header>
+ <h1>🎵 曲库管理</h1>
+ <div class="sub" id="statsub">加载中…</div>
+</header>
+<div class="wrap">
+
+ <div class="tools">
+  <button class="tool" onclick="openDl()"><span class="ic">⬇️</span>搜索下载</button>
+  <button class="tool" onclick="qrStart()"><span class="ic">🔑</span>网易云登录</button>
+  <button class="tool" onclick="loadLib(true)"><span class="ic">🔄</span>刷新曲库</button>
+ </div>
+
+ <div id="lib"></div>
+ <div class="stat" id="libstat"></div>
 </div>
 
-<div class="page on" id="p-lib">
-<div class="stat" id="libstat">加载中…</div>
-<div id="lib"></div>
+<!-- 搜索下载底部弹层 -->
+<div class="sheet" id="dlSheet">
+ <div class="panel">
+  <button class="close" onclick="closeDl()">✕</button>
+  <h3>搜索下载</h3>
+  <div class="hint">咪咕 + 网易云 + 聚合源，三源搜索；点「下载」提交给电脑后台，完成后回曲库刷新可见。</div>
+  <div class="searchbar">
+   <input id="q" placeholder="歌名 / 歌手">
+   <button class="btn" id="goBtn" onclick="doSearch()">搜索</button>
+  </div>
+  <div id="results"></div>
+ </div>
 </div>
 
-<div class="page" id="p-dl">
-<input id="q" placeholder="歌名 / 歌手（咪咕 + 网易云 + 聚合源）">
-<div id="results"></div>
-</div>
-
-<div class="page" id="p-login">
-<div class="hint">每月 VIP 生效期间扫一次码，VIP 歌即可直接下载入库（已入库的永久保留）。</div>
-<div id="qrbox"><button class="dl" onclick="qrStart()">生成登录二维码</button><div id="qrarea"></div><div id="qrmsg" class="stat"></div></div>
+<!-- 网易云登录底部弹层 -->
+<div class="sheet" id="loginSheet">
+ <div class="panel">
+  <button class="close" onclick="document.getElementById('loginSheet').classList.remove('on')">✕</button>
+  <h3>网易云登录</h3>
+  <div class="hint">每月 VIP 生效期间扫一次码，VIP 歌即可直接下载入库（已入库的永久保留）。用<b>手机网易云 App</b> 扫下面的码。</div>
+  <div id="qrbox"><button class="btn" onclick="qrStart()">生成登录二维码</button><div id="qrarea" style="margin-top:12px"></div><div id="qrmsg" class="stat" style="text-align:center"></div></div>
+ </div>
 </div>
 
 <div id="toast"></div>
 <script>
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2200)}
-document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
- document.querySelectorAll('.tabs button,.page').forEach(x=>x.classList.remove('on'));
- b.classList.add('on');document.getElementById('p-'+b.dataset.p).classList.add('on');
- if(b.dataset.p==='lib')loadLib();
-});
+function esc(s){return (s||'').replace(/&/g,'&').replace(/</g,'<').replace(/>/g,'>').replace(/"/g,'"')}
 
-// ---- 曲库：列表 + 长按拖动排序 ----
+// ================= 曲库：列表 + 拖动排序 + 删除 =================
 let songs=[];
-async function loadLib(){
- const r=await fetch('/library');const j=await r.json();songs=j.songs;
- document.getElementById('libstat').textContent='共 '+songs.length+' 首 · 上下拖动调整顺序，手机 app 下拉刷新即生效';
- render();
+async function loadLib(showTip){
+ try{
+  const r=await fetch('/library');const j=await r.json();songs=j.songs;
+  document.getElementById('statsub').textContent='共 '+songs.length+' 首 · 拖 ☰ 排序 · 删除后全端同步';
+  renderLib();
+  if(showTip)toast('已刷新');
+ }catch(e){document.getElementById('statsub').textContent='加载失败：'+e}
 }
-function render(){
+function renderLib(){
  const box=document.getElementById('lib');box.innerHTML='';
+ if(!songs.length){box.innerHTML='<div class="card"><div class="empty">曲库是空的</div></div>';return}
+ const card=document.createElement('div');card.className='card';
  songs.forEach((s,i)=>{
-  const d=document.createElement('div');d.className='row librow';d.draggable=true;
-  d.innerHTML='<span class="drag">☰</span><div class="t"><b>'+esc(s.title)+'</b><span>'+esc(s.artist)+'</span></div>';
-  d.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',i);d.classList.add('dragging')});
-  d.addEventListener('dragend',()=>{d.classList.remove('dragging');saveOrder()});
-  d.addEventListener('dragover',e=>e.preventDefault());
-  d.addEventListener('drop',e=>{e.preventDefault();
-   const from=+e.dataTransfer.getData('text/plain');
-   const item=songs.splice(from,1)[0];songs.splice(i,0,item);render();saveOrder()});
-  box.appendChild(d);
+  const d=document.createElement('div');d.className='row librow';d.dataset.i=i;
+  d.innerHTML='<span class="iconbtn drag" title="拖动排序">☰</span>'
+   +'<div class="cover"><img src="http://'+location.host.split(':')[0]+':4533/rest/getCoverArt.view?u=admin&p=admin123&v=1.16.1&c=web&id='+encodeURIComponent(s.id)+'&size=80" onerror="this.parentNode.textContent=\\u266a"></div>'
+   +'<div class="meta"><b>'+esc(s.title)+'</b><span>'+esc(s.artist)+'</span></div>'
+   +'<button class="iconbtn del" title="删除">🗑</button>';
+  const grip=d.querySelector('.drag');
+  grip.addEventListener('pointerdown',e=>startDrag(e,d));
+  d.querySelector('.del').onclick=()=>delSong(s);
+  card.appendChild(d);
  });
+ box.appendChild(card);
+ document.getElementById('libstat').textContent='拖 ☰ 调整顺序，手机 App 下拉刷新即生效';
+}
+// 删除：二次确认（3 秒内再点一次即执行）
+let _pendingDel=null;
+function delSong(s){
+ if(_pendingDel===s.id){
+  doDelete(s);_pendingDel=null;return;
+ }
+ _pendingDel=s.id;
+ toast('再点一次 🗑 确认删除「'+s.title+'」');
+ setTimeout(()=>{if(_pendingDel===s.id)_pendingDel=null},3000);
+}
+async function doDelete(s){
+ try{
+  const r=await fetch('/delete?id='+encodeURIComponent(s.id),{method:'DELETE'});
+  const j=await r.json();
+  if(j.ok){songs=songs.filter(x=>x.id!==s.id);renderLib();document.getElementById('statsub').textContent='共 '+songs.length+' 首 · 已删除「'+s.title+'」';}
+  else toast('删除失败：'+j.msg);
+ }catch(e){toast('删除失败：'+e)}
+}
+// 拖动排序（pointer 事件，手机/鼠标通用）
+let dragEl=null;
+function startDrag(e,el){
+ e.preventDefault();
+ dragEl=el;el.classList.add('dragging');
+ const startY=e.clientY;
+ let curIdx=+el.dataset.i;
+ const rowH=el.offsetHeight+1;
+ el.setPointerCapture(e.pointerId);
+ const onMove=ev=>{
+  if(!dragEl)return;
+  const dy=ev.clientY-startY;
+  let target=Math.round(curIdx+dy/rowH);
+  target=Math.max(0,Math.min(songs.length-1,target));
+  if(target===curIdx)return;
+  const item=songs.splice(curIdx,1)[0];songs.splice(target,0,item);
+  curIdx=target;
+  dragEl=null;
+  renderLib();
+  const el2=document.querySelector('.librow[data-i="'+curIdx+'"]');
+  if(el2){el2.classList.add('dragging');dragEl=el2}
+ };
+ const onUp=()=>{
+  const el2=dragEl;
+  dragEl=null;
+  if(el2)el2.classList.remove('dragging');
+  saveOrder();
+  window.removeEventListener('pointermove',onMove);
+  window.removeEventListener('pointerup',onUp);
+ };
+ window.addEventListener('pointermove',onMove);
+ window.addEventListener('pointerup',onUp);
 }
 let _saveT=null;
 function saveOrder(){
  clearTimeout(_saveT);
  _saveT=setTimeout(()=>fetch('/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:songs.map(s=>s.id)})}).then(()=>toast('顺序已保存')),400);
 }
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 
-// ---- 搜索下载 ----
-const jobs={};
+// ================= 搜索下载弹层 =================
+function openDl(){document.getElementById('dlSheet').classList.add('on');document.getElementById('q').focus()}
+function closeDl(){document.getElementById('dlSheet').classList.remove('on')}
+document.getElementById('dlSheet').addEventListener('click',e=>{if(e.target.id==='dlSheet')closeDl()});
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch()});
 async function doSearch(){
  const kw=document.getElementById('q').value.trim();if(!kw)return;
- document.getElementById('results').innerHTML='<div class="stat">搜索中…</div>';
+ const go=document.getElementById('goBtn');go.disabled=true;go.textContent='搜索中';
+ document.getElementById('results').innerHTML='<div class="empty">搜索中…</div>';
  try{
   const r=await fetch('/search?kw='+encodeURIComponent(kw));const j=await r.json();
   const box=document.getElementById('results');box.innerHTML='';
   (j.results||[]).forEach(x=>{
-   const key=x.provider+':'+x.id;
-   const d=document.createElement('div');d.className='row';
-   d.innerHTML='<div class="t"><b>'+esc(x.title)+'</b><span>'+esc(x.artist)+' · '+esc(x.album)+' · '+x.provider+'</span></div>';
-   const b=document.createElement('button');b.className='dl';b.textContent='下载';
-   if(x.fee==1||x.fee==8){b.textContent='VIP';b.title='需网易云VIP生效期间下载'}
-   b.onclick=()=>{b.disabled=true;b.textContent='提交中';
+   const d=document.createElement('div');d.className='resrow';
+   d.innerHTML='<div class="meta"><b>'+esc(x.title)+(x.fee==1||x.fee==8?'<span class="badge">VIP</span>':'')+'</b><span>'+esc(x.artist)+' · '+esc(x.album)+' · '+esc(x.provider)+'</span></div>';
+   const b=document.createElement('button');b.className='dlbtn';b.textContent='下载';
+   if(x.fee==1||x.fee==8)b.classList.add('vip');
+   b.onclick=()=>{
+    if(b.disabled)return;
+    b.disabled=true;b.textContent='提交中';
     fetch('/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:x.provider,id:x.id,kw:kw})})
-    .then(()=>{b.textContent='下载中';toast('已提交：'+x.title)});
+    .then(()=>{b.textContent='下载中';toast('已提交：'+x.title)})
+    .catch(()=>{b.disabled=false;b.textContent='下载'});
    };
    d.appendChild(b);box.appendChild(d);
   });
-  if(!(j.results||[]).length)box.innerHTML='<div class="stat">无结果</div>';
- }catch(e){document.getElementById('results').innerHTML='<div class="stat">搜索失败：'+e+'</div>'}
+  if(!(j.results||[]).length)box.innerHTML='<div class="empty">无结果</div>';
+ }catch(e){document.getElementById('results').innerHTML='<div class="empty">搜索失败：'+e+'</div>'}
+ finally{go.disabled=false;go.textContent='搜索'}
 }
 
-// ---- 网易云扫码 ----
-async function qrStart(){
- document.getElementById('qrarea').innerHTML='';
- await fetch('/qr_start');
- pollQr();
-}
+// ================= 网易云扫码 =================
 let _qrPoll=null;
-function pollQr(){
+function qrStart(){
+ document.getElementById('loginSheet').classList.add('on');
+ document.getElementById('qrarea').innerHTML='';
+ fetch('/qr_start');
  clearInterval(_qrPoll);
  _qrPoll=setInterval(async()=>{
-  const j=await (await fetch('/qr_state')).json();
-  document.getElementById('qrmsg').textContent=j.msg||'';
-  if(j.status==='waiting'&&!document.getElementById('qrimg')){
-   document.getElementById('qrarea').innerHTML='<img id="qrimg" src="/qr.png?'+Date.now()+'" width="220">';
-  }else if(j.msg&&j.msg.includes('刷新')&&document.getElementById('qrimg')){
-   document.getElementById('qrimg').src='/qr.png?'+Date.now();
-  }
-  if(j.status==='done'||j.status==='failed'){clearInterval(_qrPoll);if(j.status==='done')document.getElementById('qrarea').innerHTML='<p style="color:green">✅ 登录成功</p>'}
+  try{
+   const j=await (await fetch('/qr_state')).json();
+   document.getElementById('qrmsg').textContent=j.msg||'';
+   if(j.status==='waiting'&&!document.getElementById('qrimg')){
+    document.getElementById('qrarea').innerHTML='<img id="qrimg" src="/qr.png?'+Date.now()+'" width="220">';
+   }else if(j.msg&&j.msg.includes('刷新')&&document.getElementById('qrimg')){
+    document.getElementById('qrimg').src='/qr.png?'+Date.now();
+   }
+   if(j.status==='done'||j.status==='failed'){
+    clearInterval(_qrPoll);
+    if(j.status==='done'){document.getElementById('qrarea').innerHTML='<p style="color:green;font-size:15px">✅ 登录成功，可以关闭本页</p>';document.getElementById('qrmsg').textContent=''}
+   }
+  }catch(e){}
  },2000);
 }
+
+loadLib();
 </script></body></html>"""
-
-
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
