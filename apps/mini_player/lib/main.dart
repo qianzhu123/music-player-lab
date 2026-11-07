@@ -89,6 +89,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     if (c == null) return; // 从未登录过：显示连接按钮页
     widget.handler.client = c;
     if (mounted) setState(() => client = c);
+    // 冷启动也检查更新：查更新只走 45330 更新端口，与「是否连接」无关，
+    // 离线状态下（未点连接）也要能收到新版本提示
+    _checkUpdateIfDue(c.server);
   }
 
   /// 手动连接：ping 成功才算连上（offline 标志消除），成功后顺带检查更新。
