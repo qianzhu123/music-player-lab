@@ -4,6 +4,7 @@ import 'audio_handler.dart';
 import 'cache_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
+import 'play_stats.dart';
 import 'playlist_page.dart';
 import 'subsonic.dart';
 import 'toast.dart';
@@ -60,22 +61,26 @@ class _MinePageState extends State<MinePage> {
 
   Future<void> _load() async {
     await ListStore.purgeExpired();
-    // 服务器数据（收藏/最近播放）未连接时直接跳过：本地统计照常显示，
+    // 服务器数据（收藏）未连接时直接跳过：本地统计照常显示，
     // 绝不等网络超时（离线秒开）。
     Set<String> st = {};
-    List<Song> rc = [];
     if (widget.client.online) {
       try {
         st = await widget.client.starredIds();
-        rc = await widget.client.recentlyPlayed();
-      } catch (_) {}
-    } else {
-      // 离线：收藏/最近播放用本地缓存的数据渲染（若曾缓存过）
-      try {
-        final all = await widget.client.allSongs();
-        rc = all.take(0).toList(); // 最近播放服务器侧数据，离线置空即可
       } catch (_) {}
     }
+    // 最近播放：本地流水（PlayStats，含其他设备合并进来的），离线也可见；
+    // 歌曲详情（封面/时长）从曲库缓存匹配，匹配不到的（已删歌）跳过
+    final recentRaw = await PlayStats.recent();
+    List<Song> rc = [];
+    try {
+      final all = await widget.client.allSongs();
+      final byId = {for (final s in all) s.id: s};
+      rc = [
+        for (final e in recentRaw)
+          if (byId['${e['id']}'] != null) byId['${e['id']}']!
+      ];
+    } catch (_) {}
     final pc = await AudioHandler.allPlayCounts();
     final tc = await AudioHandler.totalPlayCount();
     final ls = await AudioHandler.listenSeconds();

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:open_filex/open_filex.dart';
 import 'audio_handler.dart';
+import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
 import 'home_page.dart';
 import 'mine_page.dart';
@@ -107,6 +108,14 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       // 「离线」徽标永远不消失（v2.9.4 漏了这一步）
       setState(() => c.online = true);
       _checkUpdateIfDue(c.server);
+      // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
+      // （fire-and-forget：失败静默，本地数据不受影响）
+      final u = Uri.parse(c.server);
+      final statsBase = '${u.scheme}://${u.host}:45332';
+      final gained = await PlayStats.syncFromServer(statsBase);
+      if (mounted && gained > 0) {
+        showAppToast(context, '已同步播放统计（合并 $gained 次来自其他设备）');
+      }
       showAppToast(context, '已连接服务器');
     } else {
       showAppToast(context, '连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi');

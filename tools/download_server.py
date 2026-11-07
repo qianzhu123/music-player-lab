@@ -128,6 +128,64 @@ def _save_order(order: list[str]):
     ORDER_FILE.write_text(json.dumps(order, ensure_ascii=False), encoding="utf-8")
 
 
+# ---- 播放统计合并（本地权威 + 连接时多设备合并） -----------------------------
+# 模型：每台设备本地记自己的「流水」（每首歌播放次数 / 累计秒数 / 最近播放时间戳），
+# 服务器只存各设备上次推上来的快照；合并是纯加法——设备拉取「其他设备的快照」
+# 加到本地，再把自己的快照推上去。同一设备重复推快照是覆盖而非累加，天然幂等。
+STATS_DIR = ROOT / "temp" / "stats"
+
+
+def _stats_path(dev: str) -> Path:
+    safe = re.sub(r'[^A-Za-z0-9_\-]', '_', dev) or "unknown"
+    return STATS_DIR / f"{safe}.json"
+
+
+def _load_stats(dev: str) -> dict:
+    try:
+        return json.loads(_stats_path(dev).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_stats(dev: str, data: dict):
+    STATS_DIR.mkdir(parents=True, exist_ok=True)
+    _stats_path(dev).write_text(json.dumps(data, ensure_ascii=False),
+                                encoding="utf-8")
+
+
+def _merge_stats(mine: dict, others: list[dict]) -> dict:
+    """把其他设备的快照合并进我的视图（纯加法，不修改入参）。
+    快照结构：{plays: {songId: n}, seconds: {songId: n}, total_plays: n,
+              total_seconds: n, recent: [{id,title,artist,ts}], updated: ms}"""
+    out = {
+        "plays": dict(mine.get("plays", {})),
+        "seconds": dict(mine.get("seconds", {})),
+        "total_plays": mine.get("total_plays", 0),
+        "total_seconds": mine.get("total_seconds", 0),
+    }
+    # 最近播放：按 ts 去重合并（同一首歌取最新时间戳），按新→旧排序
+    recent: dict[str, dict] = {}
+    for e in mine.get("recent", []):
+        if isinstance(e, dict) and e.get("id"):
+            recent[e["id"]] = e
+    for snap in others:
+        for k in ("plays", "seconds"):
+            for sid, v in (snap.get(k) or {}).items():
+                out[k][sid] = out[k].get(sid, 0) + int(v or 0)
+        out["total_plays"] += int(snap.get("total_plays") or 0)
+        out["total_seconds"] += int(snap.get("total_seconds") or 0)
+        for e in snap.get("recent", []):
+            if not (isinstance(e, dict) and e.get("id")):
+                continue
+            old = recent.get(e["id"])
+            if old is None or int(e.get("ts") or 0) > int(old.get("ts") or 0):
+                recent[e["id"]] = e
+    out["recent"] = sorted(recent.values(),
+                           key=lambda e: int(e.get("ts") or 0),
+                           reverse=True)[:50]
+    return out
+
+
 # ---- QR 登录（网易云 MUSIC_U）----------------------------------------------
 
 _qr_state = {"status": "idle", "msg": ""}
@@ -239,6 +297,26 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"order": _load_order()})
             else:
                 self._send(405, {"error": "POST only"})
+        elif u.path == "/stats":
+            # GET /stats?dev=<设备ID>  -> {merged: 合并视图, devices: [其他设备]}
+            # 我的快照不计入 merged（本地已有），只合并其他设备的
+            dev = (q.get("dev") or [""])[0].strip()
+            if not dev:
+                self._send(400, {"error": "dev required"})
+                return
+            mine = _load_stats(dev)
+            others = []
+            for f in STATS_DIR.glob("*.json"):
+                if f.stem == _stats_path(dev).stem:
+                    continue
+                try:
+                    snap = json.loads(f.read_text(encoding="utf-8"))
+                    snap["_dev"] = f.stem
+                    others.append(snap)
+                except Exception:
+                    pass
+            self._send(200, {"merged": _merge_stats(mine, others),
+                             "devices": [o["_dev"] for o in others]})
         elif u.path == "/delete":
             # DELETE /delete?id=<navidrome song id>
             sid = (q.get("id") or [""])[0]
@@ -321,6 +399,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             except Exception as e:
                 self._send(400, {"error": f"bad order: {e}"})
+            return
+        if self.path == "/stats":
+            # POST /stats {dev, snapshot} -> 覆盖保存该设备快照（幂等）
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                dev = str(body.get("dev", "")).strip()
+                snap = body.get("snapshot")
+                if not dev or not isinstance(snap, dict):
+                    self._send(400, {"error": "dev/snapshot required"})
+                    return
+                snap["updated"] = int(time.time() * 1000)
+                _save_stats(dev, snap)
+                self._send(200, {"ok": True})
+            except Exception as e:
+                self._send(400, {"error": f"bad stats: {e}"})
             return
         if self.path != "/download":
             self._send(404, {"error": "not found"})

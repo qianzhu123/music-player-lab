@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'offline_store.dart';
+import 'play_stats.dart';
 import 'subsonic.dart';
 
 /// 播放模式：顺序 / 随机 / 单曲循环。
@@ -229,7 +230,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   // ---- 播放统计（本地 SharedPreferences） ------------------------------------
 
   /// 计次：听满 80% 后由 _armCountListener 触发，每次播放会话 +1。
+  /// 双写：PlayStats（本地权威流水，可多设备合并）+ 旧键（兼容存量 UI 读取路径）。
   Future<void> _countPlay(String songId) async {
+    await PlayStats.addPlay(songId);
     final sp = await SharedPreferences.getInstance();
     final counts = sp.getString('play_counts_json');
     final map = counts != null
@@ -245,8 +248,20 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   /// 听时长心跳：播放中每秒 +1（切歌/暂停自动停）。
   void _startListenTimer() {
     _listenTimer?.cancel();
+    String? currentId;
+    String currentTitle = '';
+    String currentArtist = '';
     _listenTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
       if (!player.playing) return;
+      await PlayStats.addSeconds(mediaItem.value?.id ?? '', 1);
+      // 切歌即记最近播放（本地，不等 80%）
+      final mi = mediaItem.value;
+      if (mi != null && mi.id != currentId) {
+        currentId = mi.id;
+        currentTitle = mi.title;
+        currentArtist = mi.artist ?? '';
+        await PlayStats.touchRecent(mi.id, mi.title, mi.artist ?? '');
+      }
       final sp = await SharedPreferences.getInstance();
       final secs = sp.getInt('listen_seconds') ?? 0;
       await sp.setInt('listen_seconds', secs + 1);
