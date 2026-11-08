@@ -271,6 +271,19 @@ class Subsonic {
     await sp.setString('password', password);
   }
 
+  /// 上次连接成功的标记（v2.9.7）：启动时读到就静默自动回连一次，
+  /// 成功恢复「已连接」态——app 进程被杀后连接无从保持，这是
+  /// 「只要不断就一直连」在重启场景的等价实现。
+  static Future<bool> wasConnected() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool('was_connected') ?? false;
+  }
+
+  static Future<void> setWasConnected(bool v) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('was_connected', v);
+  }
+
   static Future<Subsonic?> load() async {
     final sp = await SharedPreferences.getInstance();
     final s = sp.getString('server');
