@@ -93,6 +93,17 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     // 冷启动也检查更新：查更新只走 45330 更新端口，与「是否连接」无关，
     // 离线状态下（未点连接）也要能收到新版本提示
     _checkUpdateIfDue(c.server);
+    // 上次连接成功过：静默自动回连一次（v2.9.7「只要不断就一直连」的重启等价实现：
+    // 后台 ping 不弹转圈，成功恢复已连接态，失败保持离线横幅可手点）
+    if (await Subsonic.wasConnected()) {
+      final ok = await c.ping();
+      if (ok && mounted) {
+        setState(() => c.online = true);
+        // 顺带做统计合并（静默，失败不影响）
+        final u = Uri.parse(c.server);
+        PlayStats.syncFromServer('${u.scheme}://${u.host}:45332');
+      }
+    }
   }
 
   /// 手动连接：ping 成功才算连上（offline 标志消除），成功后顺带检查更新。
@@ -107,6 +118,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       // 关键：ping 成功后必须翻转 online 标志，否则连接按钮和
       // 「离线」徽标永远不消失（v2.9.4 漏了这一步）
       setState(() => c.online = true);
+      await Subsonic.setWasConnected(true); // 下次启动静默自动回连
       _checkUpdateIfDue(c.server);
       // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
       // （fire-and-forget：失败静默，本地数据不受影响）

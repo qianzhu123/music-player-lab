@@ -8,6 +8,7 @@ import 'play_stats.dart';
 import 'playlist_page.dart';
 import 'subsonic.dart';
 import 'toast.dart';
+import 'updater.dart' show kAppVersionName;
 
 String _fmtDuration(int secs) {
   if (secs < 60) return '$secs秒';
@@ -114,6 +115,37 @@ class _MinePageState extends State<MinePage> {
           appBar: AppBar(title: const Text('我的')),
           body: ListView(
             children: [
+              // 版本号 + 连接状态行（v2.9.7）
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.info_outline, color: Colors.grey),
+                title: const Text('Mini Player',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text('v$kAppVersionName',
+                    style: const TextStyle(fontSize: 12)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      widget.client.online ? Icons.cloud_done : Icons.cloud_off,
+                      size: 16,
+                      color: widget.client.online
+                          ? const Color(0xFF26A69A)
+                          : Colors.grey,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.client.online ? '已连接' : '离线',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: widget.client.online
+                            ? const Color(0xFF26A69A)
+                            : Colors.grey,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               // 收听统计卡片
               Card(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
