@@ -34,10 +34,22 @@ def http_json(url: str, headers: dict) -> dict | list:
 
 
 def http_download(url: str, dest: Path) -> int:
-    req = urllib.request.Request(url, headers={"User-Agent": UA_PC})
-    data = urllib.request.urlopen(req, timeout=120).read()
-    dest.write_bytes(data)
-    return len(data)
+    # 两次尝试（间隔 3s）：聚合源/免费直链抖动很常见，一次超时就 miss 太亏
+    last_err: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA_PC})
+            data = urllib.request.urlopen(req, timeout=120).read()
+            if len(data) < 100_000:  # <100KB 多半是错误页而非歌曲
+                raise ValueError(f"suspiciously small ({len(data)}B)")
+            dest.write_bytes(data)
+            return len(data)
+        except Exception as e:
+            last_err = e
+            print(f"  download attempt {attempt} failed: {e}")
+            if attempt == 1:
+                time.sleep(3)
+    raise last_err  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------- migu ----
