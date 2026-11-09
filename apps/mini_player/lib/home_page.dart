@@ -609,13 +609,19 @@ String _fmtDur(int? secs) {
 class SongTile extends StatelessWidget {
   final Song song;
   final Subsonic client;
-  final VoidCallback onTap;
+  final VoidCallback? onTap; // 可空：云歌单 VIP 行禁点用
   final VoidCallback? onLongPress;
   final bool starred;
   final VoidCallback? onStar;
 
   /// 覆盖默认右侧区域（收藏心）；首页不用，最近播放用来放次数徽标。
   final Widget? trailing;
+
+  /// 云歌单（v2.9.12）：外链封面 URL（song.coverId 为空时用它）；
+  /// 副标题右侧追加的徽标（已在本地/VIP）。
+  final String? coverUrlOverride;
+  final List<Widget> badges;
+
   const SongTile(
       {super.key,
       required this.song,
@@ -624,31 +630,50 @@ class SongTile extends StatelessWidget {
       this.onLongPress,
       this.starred = false,
       this.onStar,
-      this.trailing});
+      this.trailing,
+      this.coverUrlOverride,
+      this.badges = const []});
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
       key: ValueKey('tile_${song.id}'),
-      leading: song.coverId != null
+      leading: coverUrlOverride != null
           ? ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: CachedNetworkImage(
-                imageUrl: client.coverUrl(song.coverId!, size: 120),
+                imageUrl: coverUrlOverride!,
                 width: 48,
                 height: 48,
                 fit: BoxFit.cover,
                 errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
               ),
             )
-          : const Icon(Icons.music_note, size: 36),
+          : song.coverId != null
+              ? ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: CachedNetworkImage(
+                    imageUrl: client.coverUrl(song.coverId!, size: 120),
+                    width: 48,
+                    height: 48,
+                    fit: BoxFit.cover,
+                    errorWidget: (_, __, ___) =>
+                        const Icon(Icons.music_note, size: 36),
+                  ),
+                )
+              : const Icon(Icons.music_note, size: 36),
       title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        '${song.artist} · ${_fmtDur(song.duration)}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
-      ),
+      subtitle: Row(children: [
+        Flexible(
+          child: Text(
+            '${song.artist} · ${_fmtDur(song.duration)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+          ),
+        ),
+        ...badges,
+      ]),
       trailing: trailing ??
           Row(
             mainAxisSize: MainAxisSize.min,

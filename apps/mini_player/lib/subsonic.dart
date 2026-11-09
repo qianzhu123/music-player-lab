@@ -307,8 +307,7 @@ class Song {
   final String? coverId;
   final int? duration; // seconds
   final String? created; // ISO 入库时间（Navidrome search3 返回，新歌排序用）
-  final String streamUrl;
-
+  String streamUrl; // 可写：云占位曲懒解析出直链后写回队列条目
   Song({
     required this.id,
     required this.title,

@@ -1,11 +1,11 @@
 import 'dart:convert';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart' show AudioPlayer;
 
 import 'audio_handler.dart' show AudioHandler;
+import 'home_page.dart' show SongTile;
 import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
 
@@ -133,8 +133,29 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   @override
   void initState() {
     super.initState();
+    // 云歌单懒解析钩子（v2.9.12）：自动连播到未入库的云曲时，
+    // handler 找服务端要直链（VIP 解不出→空→跳下一首）。
+    widget.handler.urlResolver = _resolveUrl;
     _load();
     _matchLocal();
+  }
+
+  /// 从占位 Song 的 id（cloud_<platform>_<sid>）解直链。
+  Future<String?> _resolveUrl(Song song) async {
+    final parts = song.id.split('_');
+    if (parts.length < 3) return null;
+    final platform = parts[1];
+    final sid = parts.sublist(2).join('_');
+    try {
+      final r = await http.get(Uri.parse(
+              '${serverBase(widget.client.server)}/cloud_preview?platform=$platform&sid=${Uri.encodeComponent(sid)}'))
+          .timeout(const Duration(seconds: 15));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      final url = j['url'] as String?;
+      return (url != null && url.isNotEmpty) ? url : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 本地已有匹配：按「标题+歌手」归一化比对（云 id 与本地 Navidrome id 无关联）。
@@ -225,30 +246,33 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     }
   }
 
-  /// 试听：**本地曲库已有的歌直接播本地那首**（走离线缓存/Navidrome 流，
-  /// 不碰云直链——网易云喜欢的音乐大多是 fee=1，云源解不出但本地早就有了）。
-  /// 本地没有才走云端直链（fee=8 免费曲可解；fee=1 提示 VIP）。
-  /// 播放失败也要给 toast——云页看不到主页的 playError 条。
+  /// 试听/播放：**整张歌单构建成完整队列**（与本地曲库播放形式一致，
+  /// 上一首/下一首/自动连播全可用），点第 i 首播第 i 首。
+  /// 队列里：本地已有的映射到本地 Song（走离线缓存/Navidrome，统计封面全对）；
+  /// 未入库的用云直链占位（fee=8 免费曲可解；fee=1 VIP 解不出则提示）。
   Future<void> _preview(Map<String, dynamic> t) async {
     final sid = '${t['id']}';
+    final list = tracks ?? [];
+    final idx = list.indexWhere((e) => '${e['id']}' == sid);
     setState(() {
       previewSid = sid;
       previewLoading = true;
     });
-    // ① 本地命中：直接播本地 Song（含其 Navidrome 封面/时长/统计 id）
+
+    // ① 目标曲本地命中：直接从完整队列播（后续自动连播会跨本地/云混合）；
+    // 播放失败由 handler 统一 toast（本地曲失败不跳片）。
     final local = _localSong(t);
     if (local != null) {
-      await widget.handler.playNow([local], 0);
+      final queue = await _buildQueue();
+      final qIdx = queue.indexWhere((s) => s.id == local.id);
+      await widget.handler.playNow(queue, qIdx >= 0 ? qIdx : 0);
       if (!mounted) return;
       setState(() => previewLoading = false);
-      await Future.delayed(const Duration(milliseconds: 2500));
-      if (!mounted) return;
-      if (!widget.handler.player.playing) {
-        showAppToast(context, '「${t['title']}」本地播放失败（缓存可能被系统清理，稍后重试或重新缓存）');
-      }
       return;
     }
-    // ② 本地没有：走云直链
+
+    // ② 本地没有：解云直链（解不出=VIP，提示走入库下载）；
+    // 播放中失败由 handler 统一处理（toast + 自动跳下一首）。
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_preview?platform=${widget.platform}&sid=${Uri.encodeComponent(sid)}'))
@@ -261,27 +285,49 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
         showAppToast(context, '「${t['title']}」试听不可用（VIP 版权曲，免费源解不出；点 + 走聚合源下载）');
         return;
       }
-      // 构造一个临时 Song 直接播（streamUrl 用服务端解析出的直链）
-      final song = Song(
-        id: 'cloud_${widget.platform}_$sid',
-        title: '${t['title']}',
-        artist: '${t['artist']}',
-        album: '${t['album'] ?? ''}',
-        streamUrl: url,
-      );
-      await widget.handler.playNow([song], 0);
-      // 播放是否真的起来：短暂等待后看底层播放器状态，失败弹提示
-      await Future.delayed(const Duration(milliseconds: 2500));
-      if (!mounted) return;
-      if (!widget.handler.player.playing) {
-        showAppToast(context, '「${t['title']}」播放失败：直链可能已失效，点 + 入库改走下载');
-      }
+      final queue = await _buildQueue(overrideUrl: sid, url: url);
+      final qIdx = queue.indexWhere((s) => s.id == 'cloud_${widget.platform}_$sid');
+      await widget.handler.playNow(queue, qIdx >= 0 ? qIdx : 0);
     } catch (e) {
       if (mounted) {
         setState(() => previewLoading = false);
         showAppToast(context, '试听失败：$e');
       }
     }
+  }
+
+  /// 把整张歌单构建成播放队列：本地命中的用本地 Song；未入库曲目用占位
+  /// Song（id=cloud_<platform>_<sid>，streamUrl 留空）——播到它时 handler
+  /// 经 urlResolver 懒解析直链，解不出（VIP）自动跳下一首。
+  /// overrideUrl/url：当前点播的曲子已解出直链，直接带上免二次解析。
+  Future<List<Song>> _buildQueue({String? overrideUrl, String? url}) async {
+    final list = tracks ?? [];
+    final out = <Song>[];
+    for (final t in list) {
+      final tid = '${t['id']}';
+      final local = _localSong(t);
+      if (local != null) {
+        out.add(local);
+      } else if (overrideUrl != null && tid == overrideUrl) {
+        out.add(Song(
+          id: 'cloud_${widget.platform}_$tid',
+          title: '${t['title']}',
+          artist: '${t['artist']}',
+          album: '${t['album'] ?? ''}',
+          streamUrl: url ?? '',
+        ));
+      } else {
+        // 未入库且非当前点播：占位（无直链，播到即跳过并提示）
+        out.add(Song(
+          id: 'cloud_${widget.platform}_$tid',
+          title: '${t['title']}',
+          artist: '${t['artist']}',
+          album: '${t['album'] ?? ''}',
+          streamUrl: '',
+        ));
+      }
+    }
+    return out;
   }
 
   @override
@@ -323,65 +369,48 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                         final owned = _isInLibrary(t);
                         // 已在本地：永远可点（播本地）；未在本地才受 VIP 限制
                         final disabled = !owned && vip;
-                        return ListTile(
-                          dense: true,
-                          leading: (t['cover'] ?? '').isNotEmpty
-                              ? ClipRRect(
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: CachedNetworkImage(
-                                    imageUrl: t['cover'],
-                                    width: 44, height: 44, fit: BoxFit.cover,
-                                    errorWidget: (_, __, ___) =>
-                                        const Icon(Icons.music_note, size: 30),
-                                  ),
-                                )
-                              : const Icon(Icons.music_note, size: 30),
-                          title: Text('${t['title']}',
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Row(children: [
-                            Flexible(
-                              child: Text('${t['artist']}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                        // 本地命中→本地 Song（封面/时长来自 Navidrome）；
+                        // 未入库→占位 Song（外链封面，时长未知）
+                        final local = _localSong(t);
+                        final songForTile = local ??
+                            Song(
+                              id: 'cloud_${widget.platform}_$sid',
+                              title: '${t['title']}',
+                              artist: '${t['artist']}',
+                              album: '${t['album'] ?? ''}',
+                              duration:
+                                  t['duration'] != null ? t['duration'] as int : null,
+                              streamUrl: '',
+                            );
+                        Widget badge(String text, Color bg, Color fg) => Container(
+                              margin: const EdgeInsets.only(left: 6),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: bg,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(text,
                                   style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.grey.shade500)),
-                            ),
-                            if (owned) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 5, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF26A69A)
-                                      .withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text('已在本地',
-                                    style: TextStyle(
-                                        fontSize: 9,
-                                        color: Color(0xFF26A69A),
-                                        fontWeight: FontWeight.bold)),
-                              ),
-                            ] else if (vip) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 5, vertical: 1),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFFD54F),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text('VIP',
-                                    style: TextStyle(
-                                        fontSize: 9,
-                                        color: Colors.brown,
-                                        fontWeight: FontWeight.bold)),
-                              ),
-                            ],
-                          ]),
-                          // 已在本地：右侧只有一个绿勾（播本地，无 + 需求）；
-                          // 未在本地：试听按钮 + 入库按钮
+                                      fontSize: 9,
+                                      color: fg,
+                                      fontWeight: FontWeight.bold)),
+                            );
+                        return SongTile(
+                          song: songForTile,
+                          client: widget.client,
+                          coverUrlOverride: local == null &&
+                                  (t['cover'] ?? '').isNotEmpty
+                              ? t['cover'] as String
+                              : null,
+                          badges: [
+                            if (owned)
+                              badge('已在本地', const Color(0xFF26A69A)
+                                  .withValues(alpha: 0.15), const Color(0xFF26A69A))
+                            else if (vip)
+                              badge('VIP', const Color(0xFFFFD54F), Colors.brown),
+                          ],
+                          // 已在本地：绿播按钮（播本地）；未在本地：试听+入库
                           trailing: owned
                               ? IconButton(
                                   icon: previewLoading && previewSid == sid
@@ -402,43 +431,43 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                   onPressed: () => _preview(t),
                                 )
                               : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: previewLoading && previewSid == sid
-                                    ? const SizedBox(
-                                        width: 16, height: 16,
-                                        child: CircularProgressIndicator(
-                                            strokeWidth: 2))
-                                    : Icon(
-                                        previewSid == sid
-                                            ? Icons.graphic_eq
-                                            : Icons.play_circle_outline,
-                                        size: 22,
-                                        color: previewSid == sid
-                                            ? const Color(0xFF7C4DFF)
-                                            : null,
-                                      ),
-                                tooltip: vip ? '需 VIP，无法试听' : '试听',
-                                onPressed: disabled ? null : () => _preview(t),
-                              ),
-                              // 入库按钮
-                              isAdded
-                                  ? const Icon(Icons.check,
-                                      size: 20, color: Color(0xFF26A69A))
-                                  : isBusy
-                                      ? const SizedBox(
-                                          width: 16, height: 16,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2))
-                                      : IconButton(
-                                          icon: const Icon(Icons.add,
-                                              size: 22),
-                                          tooltip: '加入本地曲库',
-                                          onPressed: () => _addToLibrary(t),
-                                        ),
-                            ],
-                          ),
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: previewLoading && previewSid == sid
+                                          ? const SizedBox(
+                                              width: 16, height: 16,
+                                              child: CircularProgressIndicator(
+                                                  strokeWidth: 2))
+                                          : Icon(
+                                              previewSid == sid
+                                                  ? Icons.graphic_eq
+                                                  : Icons.play_circle_outline,
+                                              size: 22,
+                                              color: previewSid == sid
+                                                  ? const Color(0xFF7C4DFF)
+                                                  : null,
+                                            ),
+                                      tooltip: vip ? '需 VIP，无法试听' : '试听',
+                                      onPressed: disabled ? null : () => _preview(t),
+                                    ),
+                                    // 入库按钮
+                                    isAdded
+                                        ? const Icon(Icons.check,
+                                            size: 20, color: Color(0xFF26A69A))
+                                        : isBusy
+                                            ? const SizedBox(
+                                                width: 16, height: 16,
+                                                child: CircularProgressIndicator(
+                                                    strokeWidth: 2))
+                                            : IconButton(
+                                                icon: const Icon(Icons.add,
+                                                    size: 22),
+                                                tooltip: '加入本地曲库',
+                                                onPressed: () => _addToLibrary(t),
+                                              ),
+                                  ],
+                                ),
                           onTap: disabled ? null : () => _preview(t),
                         );
                       },
