@@ -402,23 +402,29 @@ def _qq_uin() -> str:
 
 
 def qq_send_authcode(phone: str) -> dict:
-    """发 QQ 音乐手机验证码（用户以「手机号+验证码」登录，等价 QQ 号登录）。"""
+    """发 QQ 音乐手机验证码（用户以「手机号+验证码」登录，等价 QQ 号登录）。
+
+    坑：库按 isinstance(phone, str) 分流——str 会被当成「加密手机号」
+    塞进 encryptedPhoneNo → 服务器报 no phoneNo(104400)。必须传 int。"""
     c = _qq_client_new()
-    r = _qq_run(c.login.send_authcode(phone))
+    r = _qq_run(c.login.send_authcode(int(phone)))
     ev = getattr(r, "event", None)
     info = getattr(r, "info", None)
     from qqmusic_api.models.login import PhoneLoginEvents
     if ev == PhoneLoginEvents.SEND:
         return {"ok": True, "msg": "验证码已发送"}
     if ev == PhoneLoginEvents.CAPTCHA:
-        return {"ok": False, "msg": "需要安全验证", "captcha_url": info or ""}
-    return {"ok": False, "msg": f"发送失败（频率限制或号码受限）"}
+        return {"ok": False, "msg": "需要安全验证，请先用手机 QQ 音乐 App 登录一次再试",
+                "captcha_url": info or ""}
+    return {"ok": False, "msg": "发送失败（频率限制或号码受限）"}
 
 
 def qq_phone_login(phone: str, auth_code: str) -> dict:
-    """手机号+验证码登录；成功后凭据存 temp/qq_music_cred.json。"""
+    """手机号+验证码登录；成功后凭据存 temp/qq_music_cred.json。
+
+    同 send_authcode：phone 必须传 int（str 会被当加密手机号）。"""
     c = _qq_client_new()
-    cred = _qq_run(c.login.phone_authorize(phone, auth_code))
+    cred = _qq_run(c.login.phone_authorize(int(phone), auth_code))
     QQ_CRED_FILE.write_text(json.dumps(cred.model_dump(), ensure_ascii=False),
                             encoding="utf-8")
     _qq_state.update(status="done", msg="登录成功")
@@ -614,6 +620,15 @@ class Handler(BaseHTTPRequestHandler):
             if _qq_state.get("qr_b64"):
                 st["qr_b64"] = _qq_state["qr_b64"]
             self._send(200, st)
+        elif u.path == "/cloud_status":
+            # GET /cloud_status -> {netease: bool, qq: bool}（绑定状态，app 弹窗提示防重复登录）
+            netease_ok = bool(_netease_cookie())
+            qq_ok = False
+            try:
+                qq_ok = _qq_credential() is not None
+            except Exception:
+                pass
+            self._send(200, {"netease": netease_ok, "qq": qq_ok})
         elif u.path == "/cloud_playlists":
             # GET /cloud_playlists?platform=netease|qq
             platform = (q.get("platform") or [""])[0]
