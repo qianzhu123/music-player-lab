@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:just_audio/just_audio.dart' show AudioPlayer;
 
 import 'audio_handler.dart' show AudioHandler;
 import 'home_page.dart' show SongTile;
@@ -124,11 +123,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   List<dynamic>? tracks;
   Set<String> adding = {}; // 正在入库的曲目 id
   Set<String> added = {}; // 已成功入库（本次会话内）
-  Set<String> inLibrary = {}; // 本地曲库已有的曲目（按 标题|歌手 匹配）
   Map<String, Song> localBySongKey = {}; // 「标题|歌手」小写 -> 本地 Song
-  // 试听状态
-  String? previewSid;
-  bool previewLoading = false;
 
   @override
   void initState() {
@@ -244,56 +239,37 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
         showAppToast(context, '加入失败：$e');
       }
     }
-  }
-
-  /// 试听/播放：**整张歌单构建成完整队列**（与本地曲库播放形式一致，
-  /// 上一首/下一首/自动连播全可用），点第 i 首播第 i 首。
-  /// 队列里：本地已有的映射到本地 Song（走离线缓存/Navidrome，统计封面全对）；
-  /// 未入库的用云直链占位（fee=8 免费曲可解；fee=1 VIP 解不出则提示）。
-  Future<void> _preview(Map<String, dynamic> t) async {
+  }  /// 点行播放（与本地曲库同形式）：**整张歌单构建成完整队列**，点第 i 首
+  /// 播第 i 首，上一首/下一首/自动连播全可用，反复点任意行都可切歌。
+  /// 队列里：本地已有的映射到本地 Song（走离线缓存，统计封面全对）；
+  /// 未入库的用占位 Song——播到它时 handler 经 urlResolver 懒解析直链
+  /// （当前点播的这首先解析好带上），VIP 解不出则自动跳下一首。
+  Future<void> _playFromList(Map<String, dynamic> t) async {
     final sid = '${t['id']}';
     final list = tracks ?? [];
     final idx = list.indexWhere((e) => '${e['id']}' == sid);
-    setState(() {
-      previewSid = sid;
-      previewLoading = true;
-    });
+    if (idx == -1) return;
 
-    // ① 目标曲本地命中：直接从完整队列播（后续自动连播会跨本地/云混合）；
-    // 播放失败由 handler 统一 toast（本地曲失败不跳片）。
+    // 未入库曲目：先把当前点播这首的直链解出来（解不出也入队——
+    // handler 播到它时自然跳下一首，不阻塞整单）。
+    String? url;
     final local = _localSong(t);
-    if (local != null) {
-      final queue = await _buildQueue();
-      final qIdx = queue.indexWhere((s) => s.id == local.id);
-      await widget.handler.playNow(queue, qIdx >= 0 ? qIdx : 0);
-      if (!mounted) return;
-      setState(() => previewLoading = false);
-      return;
+    if (local == null) {
+      try {
+        final r = await http.get(Uri.parse(
+                '${serverBase(widget.client.server)}/cloud_preview?platform=${widget.platform}&sid=${Uri.encodeComponent(sid)}'))
+            .timeout(const Duration(seconds: 15));
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        url = j['url'] as String?;
+        if (mounted && (url == null || url.isEmpty)) {
+          showAppToast(context, '「${t['title']}」暂无免费音源，已从队列跳过（长按可下载入库）');
+        }
+      } catch (_) {}
     }
+    if (!mounted) return;
 
-    // ② 本地没有：解云直链（解不出=VIP，提示走入库下载）；
-    // 播放中失败由 handler 统一处理（toast + 自动跳下一首）。
-    try {
-      final r = await http.get(Uri.parse(
-              '${serverBase(widget.client.server)}/cloud_preview?platform=${widget.platform}&sid=${Uri.encodeComponent(sid)}'))
-          .timeout(const Duration(seconds: 15));
-      final j = jsonDecode(r.body) as Map<String, dynamic>;
-      final url = j['url'] as String?;
-      if (!mounted) return;
-      setState(() => previewLoading = false);
-      if (url == null || url.isEmpty) {
-        showAppToast(context, '「${t['title']}」试听不可用（VIP 版权曲，免费源解不出；点 + 走聚合源下载）');
-        return;
-      }
-      final queue = await _buildQueue(overrideUrl: sid, url: url);
-      final qIdx = queue.indexWhere((s) => s.id == 'cloud_${widget.platform}_$sid');
-      await widget.handler.playNow(queue, qIdx >= 0 ? qIdx : 0);
-    } catch (e) {
-      if (mounted) {
-        setState(() => previewLoading = false);
-        showAppToast(context, '试听失败：$e');
-      }
-    }
+    final queue = await _buildQueue(overrideUrl: local == null ? sid : null, url: url);
+    await widget.handler.playNow(queue, idx);
   }
 
   /// 把整张歌单构建成播放队列：本地命中的用本地 Song；未入库曲目用占位
@@ -332,9 +308,6 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
 
   @override
   Widget build(BuildContext context) {
-    // VIP 禁点只针对网易云 fee=1（实测 fee=8 服务端也能解 320k URL）
-    final isVip = (Map<String, dynamic> t) =>
-        widget.platform == 'netease' && t['fee'] == 1;
     return Scaffold(
       appBar: AppBar(title: Text(widget.pname, overflow: TextOverflow.ellipsis)),
       body: tracks == null
@@ -349,7 +322,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                           style: const TextStyle(
                               fontSize: 12, color: Colors.grey)),
                       const Spacer(),
-                      Text('点行试听 · 点+加入本地曲库',
+                      Text('点行播放 · 长按加入本地曲库',
                           style: TextStyle(
                               fontSize: 11, color: Colors.grey.shade500)),
                     ],
@@ -363,14 +336,8 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                       itemBuilder: (context, i) {
                         final t = tracks![i] as Map<String, dynamic>;
                         final sid = '${t['id']}';
-                        final isAdded = added.contains(sid);
-                        final isBusy = adding.contains(sid);
-                        final vip = isVip(t);
-                        final owned = _isInLibrary(t);
-                        // 已在本地：永远可点（播本地）；未在本地才受 VIP 限制
-                        final disabled = !owned && vip;
                         // 本地命中→本地 Song（封面/时长来自 Navidrome）；
-                        // 未入库→占位 Song（外链封面，时长未知）
+                        // 未入库→云曲 Song（外链封面）
                         final local = _localSong(t);
                         final songForTile = local ??
                             Song(
@@ -382,20 +349,6 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                   t['duration'] != null ? t['duration'] as int : null,
                               streamUrl: '',
                             );
-                        Widget badge(String text, Color bg, Color fg) => Container(
-                              margin: const EdgeInsets.only(left: 6),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: bg,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(text,
-                                  style: TextStyle(
-                                      fontSize: 9,
-                                      color: fg,
-                                      fontWeight: FontWeight.bold)),
-                            );
                         return SongTile(
                           song: songForTile,
                           client: widget.client,
@@ -403,72 +356,10 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                   (t['cover'] ?? '').isNotEmpty
                               ? t['cover'] as String
                               : null,
-                          badges: [
-                            if (owned)
-                              badge('已在本地', const Color(0xFF26A69A)
-                                  .withValues(alpha: 0.15), const Color(0xFF26A69A))
-                            else if (vip)
-                              badge('VIP', const Color(0xFFFFD54F), Colors.brown),
-                          ],
-                          // 已在本地：绿播按钮（播本地）；未在本地：试听+入库
-                          trailing: owned
-                              ? IconButton(
-                                  icon: previewLoading && previewSid == sid
-                                      ? const SizedBox(
-                                          width: 16, height: 16,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2))
-                                      : Icon(
-                                          previewSid == sid
-                                              ? Icons.graphic_eq
-                                              : Icons.play_circle_outline,
-                                          size: 22,
-                                          color: previewSid == sid
-                                              ? const Color(0xFF7C4DFF)
-                                              : const Color(0xFF26A69A),
-                                        ),
-                                  tooltip: '播放本地缓存',
-                                  onPressed: () => _preview(t),
-                                )
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      icon: previewLoading && previewSid == sid
-                                          ? const SizedBox(
-                                              width: 16, height: 16,
-                                              child: CircularProgressIndicator(
-                                                  strokeWidth: 2))
-                                          : Icon(
-                                              previewSid == sid
-                                                  ? Icons.graphic_eq
-                                                  : Icons.play_circle_outline,
-                                              size: 22,
-                                              color: previewSid == sid
-                                                  ? const Color(0xFF7C4DFF)
-                                                  : null,
-                                            ),
-                                      tooltip: vip ? '需 VIP，无法试听' : '试听',
-                                      onPressed: disabled ? null : () => _preview(t),
-                                    ),
-                                    // 入库按钮
-                                    isAdded
-                                        ? const Icon(Icons.check,
-                                            size: 20, color: Color(0xFF26A69A))
-                                        : isBusy
-                                            ? const SizedBox(
-                                                width: 16, height: 16,
-                                                child: CircularProgressIndicator(
-                                                    strokeWidth: 2))
-                                            : IconButton(
-                                                icon: const Icon(Icons.add,
-                                                    size: 22),
-                                                tooltip: '加入本地曲库',
-                                                onPressed: () => _addToLibrary(t),
-                                              ),
-                                  ],
-                                ),
-                          onTap: disabled ? null : () => _preview(t),
+                          // 点行=整单入队播放（与本地曲库同形式，可反复切歌）；
+                          // 长按=加入本地曲库（对应本地曲库的长按加歌单）
+                          onTap: () => _playFromList(t),
+                          onLongPress: () => _addToLibrary(t),
                         );
                       },
                     ),
