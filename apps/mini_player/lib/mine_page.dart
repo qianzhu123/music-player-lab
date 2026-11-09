@@ -115,40 +115,7 @@ class _MinePageState extends State<MinePage> {
   void _openBindSheet() {
     showModalBottomSheet(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('绑定云账号', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(Icons.cloud_outlined, color: Color(0xFFE53935)),
-              title: const Text('网易云音乐'),
-              subtitle: const Text('扫码登录（网易云 App 扫一扫）',
-                  style: TextStyle(fontSize: 12)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _openQrDialog('netease');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.cloud_queue_outlined, color: Color(0xFF26A69A)),
-              title: const Text('QQ 音乐'),
-              subtitle: const Text('手机号 + 短信验证码登录',
-                  style: TextStyle(fontSize: 12)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _openPhoneLoginDialog();
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+      builder: (ctx) => _BindSheet(serverBase: _serverBase),
     );
   }
 
@@ -782,6 +749,144 @@ class _QqPhoneLoginDialogState extends State<_QqPhoneLoginDialog> {
           child: Text(loggingIn ? '登录中…' : '登录'),
         ),
       ],
+    );
+  }
+}
+
+/// 绑定选择弹层（v2.9.10）：先查 /cloud_status 显示两平台的绑定状态；
+/// 已绑定的平台点击时二次确认（防重复登录覆盖）。
+class _BindSheet extends StatefulWidget {
+  final String serverBase;
+  const _BindSheet({required this.serverBase});
+
+  @override
+  State<_BindSheet> createState() => _BindSheetState();
+}
+
+class _BindSheetState extends State<_BindSheet> {
+  Map<String, bool>? status; // {netease: bool, qq: bool}
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await http
+          .get(Uri.parse('${widget.serverBase}/cloud_status'))
+          .timeout(const Duration(seconds: 8));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      if (mounted) {
+        setState(() => status = {
+              'netease': j['netease'] == true,
+              'qq': j['qq'] == true,
+            });
+      }
+    } catch (_) {
+      if (mounted) setState(() => status = {});
+    }
+  }
+
+  void _onTap(String platform) {
+    final bound = status?[platform] == true;
+    if (!bound) {
+      Navigator.of(context).pop();
+      if (platform == 'netease') {
+        showDialog(
+            context: context,
+            builder: (ctx) =>
+                _QrBindDialog(serverBase: widget.serverBase, platform: 'netease'));
+      } else {
+        showDialog(
+            context: context,
+            builder: (ctx) => _QqPhoneLoginDialog(serverBase: widget.serverBase));
+      }
+      return;
+    }
+    // 已绑定：二次确认，防重复登录覆盖
+    final name = platform == 'netease' ? '网易云音乐' : 'QQ 音乐';
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('$name已绑定'),
+        content: const Text('当前账号已登录。重新登录会覆盖绑定（换账号用），要继续吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('重新登录'),
+          ),
+        ],
+      ),
+    ).then((go) {
+      if (go == true && mounted) {
+        Navigator.of(context).pop();
+        if (platform == 'netease') {
+          showDialog(
+              context: context,
+              builder: (ctx) =>
+                  _QrBindDialog(serverBase: widget.serverBase, platform: 'netease'));
+        } else {
+          showDialog(
+              context: context,
+              builder: (ctx) =>
+                  _QqPhoneLoginDialog(serverBase: widget.serverBase));
+        }
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final neteaseBound = status?['netease'] == true;
+    final qqBound = status?['qq'] == true;
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('绑定云账号', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_outlined, color: Color(0xFFE53935)),
+            title: const Text('网易云音乐'),
+            subtitle: Text(
+                status == null
+                    ? '检查绑定状态…'
+                    : neteaseBound
+                        ? '✅ 已绑定（点此可换号重登）'
+                        : '扫码登录（网易云 App 扫一扫）',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: neteaseBound ? const Color(0xFF26A69A) : null)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: status == null ? null : () => _onTap('netease'),
+          ),
+          ListTile(
+            leading:
+                const Icon(Icons.cloud_queue_outlined, color: Color(0xFF26A69A)),
+            title: const Text('QQ 音乐'),
+            subtitle: Text(
+                status == null
+                    ? '检查绑定状态…'
+                    : qqBound
+                        ? '✅ 已绑定（点此可换号重登）'
+                        : '手机号 + 短信验证码登录',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: qqBound ? const Color(0xFF26A69A) : null)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: status == null ? null : () => _onTap('qq'),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
     );
   }
 }
