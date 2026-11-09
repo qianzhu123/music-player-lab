@@ -5,13 +5,15 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
+import 'cloud_page.dart';
 import 'list_store.dart';
 import 'playlist_page.dart';
 import 'search_download.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
-/// 首页：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
+/// 首页（v2.9.8）：不再平铺全部歌曲，改为三个入口卡片——
+/// 网易云歌单 / QQ 音乐歌单 / 本地曲库。连接/下载/刷新仍在 AppBar。
 class HomePage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -33,6 +35,185 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  int localCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _count();
+  }
+
+  @override
+  void didUpdateWidget(covariant HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.connected && widget.connected) _count();
+  }
+
+  Future<void> _count() async {
+    try {
+      final s = await widget.client.allSongs();
+      if (mounted) setState(() => localCount = s.length);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        // 标题右侧的「离线」小标识：只在未连接时出现
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('我的音乐'),
+            if (!widget.connected) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '离线',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).colorScheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          // 连接按钮：未连接时才显示，放在搜索下载按钮左侧
+          if (!widget.connected)
+            IconButton(
+              icon: widget.connecting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_off),
+              tooltip: widget.connecting ? '连接中…' : '连接电脑曲库',
+              onPressed: widget.connecting ? null : widget.onConnect,
+            ),
+          IconButton(
+            icon: const Icon(Icons.cloud_download_outlined),
+            tooltip: '搜索下载新歌',
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => SearchDownloadPage(
+                      client: widget.client, handler: widget.handler)));
+              if (mounted) _count();
+            },
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+        children: [
+          _EntryCard(
+            icon: Icons.library_music,
+            color: const Color(0xFF7C4DFF),
+            title: '本地曲库',
+            subtitle: widget.connected ? '$localCount 首已入库' : '离线也可播放',
+            onTap: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => LibraryPage(
+                      client: widget.client,
+                      handler: widget.handler,
+                      connected: widget.connected,
+                      onBackRefresh: _count)));
+            },
+          ),
+          const SizedBox(height: 12),
+          _EntryCard(
+            icon: Icons.cloud_outlined,
+            color: const Color(0xFFE53935),
+            title: '网易云歌单',
+            subtitle: '我的·收藏歌单，试听后加入本地',
+            onTap: () {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => CloudPlaylistsPage(
+                      client: widget.client,
+                      handler: widget.handler,
+                      platform: 'netease')));
+            },
+          ),
+          const SizedBox(height: 12),
+          _EntryCard(
+            icon: Icons.cloud_queue_outlined,
+            color: const Color(0xFF26A69A),
+            title: 'QQ 音乐歌单',
+            subtitle: '我的·收藏歌单，试听后加入本地',
+            onTap: () {
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => CloudPlaylistsPage(
+                      client: widget.client,
+                      handler: widget.handler,
+                      platform: 'qq')));
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 首页入口卡片。
+class _EntryCard extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  const _EntryCard({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: 0.15),
+          child: Icon(icon, color: color),
+        ),
+        title: Text(title,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        subtitle: Text(subtitle,
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+/// 本地曲库：全部歌曲列表，点击立即播放；长按拖动排序；左滑删除（进回收站）。
+class LibraryPage extends StatefulWidget {
+  final Subsonic client;
+  final AudioHandler handler;
+  final bool connected;
+  final VoidCallback? onBackRefresh;
+  const LibraryPage({
+    super.key,
+    required this.client,
+    required this.handler,
+    required this.connected,
+    this.onBackRefresh,
+  });
+
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
   List<Song>? songs;
   String filter = '';
   Set<String> starredIds = {};
@@ -67,7 +248,7 @@ class _HomePageState extends State<HomePage> {
   bool _wasConnected = true;
 
   @override
-  void didUpdateWidget(covariant HomePage oldWidget) {
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_wasConnected && widget.connected) {
       _wasConnected = widget.connected;
@@ -258,60 +439,19 @@ class _HomePageState extends State<HomePage> {
             s.title.toLowerCase().contains(filter.toLowerCase()) ||
             s.artist.toLowerCase().contains(filter.toLowerCase()))
         .toList();
-    return Scaffold(
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) widget.onBackRefresh?.call();
+      },
+      child: Scaffold(
       appBar: AppBar(
-        // 标题右侧的「离线」小标识：只在未连接时出现
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('我的音乐'),
-            if (!widget.connected) ...[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.secondaryContainer,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '离线',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Theme.of(context).colorScheme.onSecondaryContainer,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+        title: Text('本地曲库${songs != null ? ' · ${songs!.length} 首' : ''}',
+            style: const TextStyle(fontSize: 17)),
         actions: [
-          // 连接按钮：未连接时才显示，放在搜索下载按钮左侧
-          if (!widget.connected)
-            IconButton(
-              icon: widget.connecting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.cloud_off),
-              tooltip: widget.connecting ? '连接中…' : '连接电脑曲库',
-              onPressed: widget.connecting ? null : widget.onConnect,
-            ),
-          IconButton(
-            icon: const Icon(Icons.cloud_download_outlined),
-            tooltip: '搜索下载新歌',
-            onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => SearchDownloadPage(
-                      client: widget.client, handler: widget.handler)));
-              if (mounted) _load(); // 下载入库后刷新列表
-            },
-          ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: () async {
-              await _load();
-            },
+            onPressed: _load,
           ),
         ],
       ),
@@ -455,6 +595,7 @@ class _HomePageState extends State<HomePage> {
                   ),
               ],
             ),
+      ),
     );
   }
 }
