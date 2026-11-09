@@ -32,6 +32,11 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   /// 单曲播放失败提示（UI 弹 toast 用；null=无）。
   final ValueNotifier<String?> playError = ValueNotifier(null);
 
+  /// 云歌单懒解析钩子（v2.9.12）：播到 streamUrl 为空的占位曲（未入库的
+  /// 云平台歌）时调它拿直链；null/空=解不出（VIP），自动跳下一首。
+  Future<String?> Function(Song song)? urlResolver;
+  int _cloudSkipStreak = 0; // 连续跳过计数（全 VIP 歌单防打转：跳满 30 停）
+
   Timer? _listenTimer; // 计听时长的秒级心跳
   StreamSubscription<Duration>? _posSub; // 80% 计次监听
 
@@ -183,6 +188,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       if (await OfflineStore.exists(song.id)) localPath = await OfflineStore.pathOf(song.id);
     } catch (_) {}
+    // 云歌单占位曲（未入库、无直链）：懒解析一把，解出直链再播
+    if (localPath == null &&
+        song.streamUrl.isEmpty &&
+        song.id.startsWith('cloud_') &&
+        urlResolver != null) {
+      try {
+        final url = await urlResolver!(song);
+        if (url != null && url.isNotEmpty) {
+          song.streamUrl = url; // 写回队列条目，下次播同一首不再解析
+        }
+      } catch (_) {}
+    }
     try {
       if (localPath != null) {
         await player.setFilePath(localPath);
@@ -192,14 +209,32 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         await player.setAudioSource(source);
       }
       await player.play();
+      _cloudSkipStreak = 0; // 成功播放即清零连续跳过计数
       if (localPath != null) OfflineStore.touch(song.id); // LRU: 最近使用
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
     } catch (e) {
-      // 失败不跳片：停在当前曲，弹提示让用户自己决定（否则离线点
-      // 一串没缓存的歌会静默连跳一片，最后什么都不放）。
-      playError.value = '「${song.title}」播放失败（无本地缓存且连不上服务器）';
+      // 云歌单未入库曲（占位/VIP 解不出）：跳下一首让队列继续走
+      // （连续跳满 30 停，防全 VIP 歌单无限打转）；
+      // 本地曲库失败不跳片：停在当前曲，弹提示让用户自己决定。
       debugPrint('playAt failed: $e');
+      if (song.id.startsWith('cloud_')) {
+        _cloudSkipStreak++;
+        if (_cloudSkipStreak >= 30) {
+          _cloudSkipStreak = 0;
+          playError.value = '「${song.title}」播放失败（连续多首不可播，已停止）';
+          return;
+        }
+        playError.value = '「${song.title}」不可播放（VIP/无版权），已跳下一首';
+        final i2 = _nextAutoIndex();
+        if (i2 != -1 && i2 != i) {
+          await _playAt(i2);
+        } else if (i2 == -1) {
+          player.pause();
+        }
+        return;
+      }
+      playError.value = '「${song.title}」播放失败（无本地缓存且连不上服务器）';
     }
   }
 
