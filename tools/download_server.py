@@ -349,7 +349,7 @@ def qq_qr_start() -> dict:
     from qqmusic_api.models.login import QRLoginType
     c = _qq_client_new()
     qr = _qq_run(c.login.get_qrcode(QRLoginType.QQ))
-    _qq_state.update(status="waiting", msg="用 QQ/微信扫码（QQ音乐 App）",
+    _qq_state.update(status="waiting", msg="用 QQ 扫一扫（注意：是 QQ App 的扫码，非 QQ 音乐）",
                      qr_b64=base64.b64encode(qr.data).decode(), client=c, qr=qr)
     return {"ok": True}
 
@@ -401,6 +401,46 @@ def _qq_uin() -> str:
     return str(cred.musicid or cred.str_musicid or "")
 
 
+def qq_send_authcode(phone: str) -> dict:
+    """发 QQ 音乐手机验证码（用户以「手机号+验证码」登录，等价 QQ 号登录）。"""
+    c = _qq_client_new()
+    r = _qq_run(c.login.send_authcode(phone))
+    ev = getattr(r, "event", None)
+    info = getattr(r, "info", None)
+    from qqmusic_api.models.login import PhoneLoginEvents
+    if ev == PhoneLoginEvents.SEND:
+        return {"ok": True, "msg": "验证码已发送"}
+    if ev == PhoneLoginEvents.CAPTCHA:
+        return {"ok": False, "msg": "需要安全验证", "captcha_url": info or ""}
+    return {"ok": False, "msg": f"发送失败（频率限制或号码受限）"}
+
+
+def qq_phone_login(phone: str, auth_code: str) -> dict:
+    """手机号+验证码登录；成功后凭据存 temp/qq_music_cred.json。"""
+    c = _qq_client_new()
+    cred = _qq_run(c.login.phone_authorize(phone, auth_code))
+    QQ_CRED_FILE.write_text(json.dumps(cred.model_dump(), ensure_ascii=False),
+                            encoding="utf-8")
+    _qq_state.update(status="done", msg="登录成功")
+    return {"ok": True, "msg": "登录成功"}
+
+
+def qq_preview(mid: str) -> dict:
+    """QQ 歌曲试听直链（须已登录；128k 免费曲基本都能解）。
+
+    注意：get_song_urls 返回 CgiRequest（非 coroutine），须 client.execute()。"""
+    c = _qq_client_new()
+    from qqmusic_api.modules.song import SongFileInfo, SongFileType
+    fi = SongFileInfo(mid=mid)
+    r = _qq_run(c.execute(c.song.get_song_urls([fi], SongFileType.MP3_128)))
+    # GetSongUrlsResponse.data: list[UrlinfoItem{mid, purl, vkey, ...}]
+    for item in (getattr(r, "data", None) or []):
+        purl = getattr(item, "purl", "") or ""
+        if purl:
+            return {"url": "https://dl.stream.qqmusic.qq.com/" + purl}
+    return {"url": None}
+
+
 def qq_playlists() -> list[dict]:
     """QQ 音乐用户自建歌单 + 收藏歌单。
 
@@ -411,14 +451,15 @@ def qq_playlists() -> list[dict]:
     c = _qq_client_new()
     uin = _qq_uin()
     out = []
-    d = _qq_run(c.user.get_created_songlist(uin))
+    # 注意：这些 API 返回 CgiRequest（非 coroutine），须 client.execute()
+    d = _qq_run(c.execute(c.user.get_created_songlist(uin)))
     for item in (getattr(d, "playlists", None) or []):
         out.append({"id": str(getattr(item, "id", "")),
                     "name": getattr(item, "title", ""),
                     "count": int(getattr(item, "songnum", 0)),
                     "dirid": str(getattr(item, "dirid", 0) or 0)})
     try:
-        d2 = _qq_run(c.user.get_fav_songlist(uin))
+        d2 = _qq_run(c.execute(c.user.get_fav_songlist(uin)))
         for item in (getattr(d2, "items", None) or []):
             out.append({"id": str(getattr(item, "id", "")),
                         "name": "❤ " + str(getattr(item, "title", "")),
@@ -435,7 +476,7 @@ def qq_playlist_tracks(pid: str, dirid: str = "0") -> list[dict]:
     返回 resp.songs（models.base.Song: mid/name/singer/album/pay/interval）。
     """
     c = _qq_client_new()
-    d = _qq_run(c.songlist.get_detail(int(pid), int(dirid or 0), num=300))
+    d = _qq_run(c.execute(c.songlist.get_detail(int(pid), int(dirid or 0), num=300)))
     songs = getattr(d, "songs", None) or []
     out = []
     for s in songs:
@@ -593,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, {"error": f"{platform} tracks failed: {e}"})
         elif u.path == "/cloud_preview":
-            # GET /cloud_preview?platform=netease&sid=<songId> -> 试听 URL
+            # GET /cloud_preview?platform=netease|qq&sid=<songId> -> 试听 URL
             platform = (q.get("platform") or [""])[0]
             sid = (q.get("sid") or [""])[0]
             try:
@@ -602,9 +643,40 @@ class Handler(BaseHTTPRequestHandler):
                     url, _ext = netease_url(sid, 320000, _netease_cookie())
                     self._send(200, {"url": url})
                 else:
-                    self._send(400, {"error": "qq preview via app direct, not supported"})
+                    self._send(200, qq_preview(sid))
             except Exception as e:
                 self._send(500, {"error": f"preview failed: {e}"})
+        elif u.path == "/qq_send_authcode":
+            # GET /qq_send_authcode?phone=手机号 → 发验证码
+            phone = (q.get("phone") or [""])[0].strip()
+            try:
+                self._send(200, qq_send_authcode(phone))
+            except Exception as e:
+                self._send(200, {"ok": False, "msg": str(e)[:120]})
+        elif u.path == "/qq_phone_login":
+            # GET /qq_phone_login?phone=&code= → 验证码登录
+            phone = (q.get("phone") or [""])[0].strip()
+            code = (q.get("code") or [""])[0].strip()
+            try:
+                self._send(200, qq_phone_login(phone, code))
+            except Exception as e:
+                self._send(200, {"ok": False, "msg": str(e)[:120]})
+        elif u.path == "/qq_qr.png":
+            # QQ 型二维码 PNG（从 state 的 qr_b64 还原）
+            if _qq_state.get("qr_b64"):
+                try:
+                    import base64 as _b64
+                    body = _b64.b64decode(_qq_state["qr_b64"])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                except Exception:
+                    pass
+            self._send(404, {"error": "no qq qr session"})
         elif u.path == "/qr.png":
             if _qr_state.get("qr"):
                 try:
@@ -696,6 +768,38 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "bad json"})
             return
         provider, song_id = body.get("provider"), str(body.get("id", ""))
+        if provider == "qq":
+            # QQ 来源：跳过搜索（mid 无法在 PROVIDERS 里搜），
+            # 直接按 kw 转聚合源挑同名曲下载
+            kw = body.get("kw", "")
+            title_hint, artist_hint = kw, ""
+            if " " in kw:
+                # kw 形如「title artist」：artist 在最后一个空格后（简化启发式）
+                pass
+            try:
+                gd_results = ingest.PROVIDERS["gdstudio"]["search"](kw, 20)
+                if not gd_results:
+                    self._send(404, {"error": "aggregator found nothing for: " + kw})
+                    return
+                pick = dict(gd_results[0])
+                # 用 kw 的标题部分挑更接近的（标题包含匹配优先）
+                kw_l = kw.lower()
+                for r in gd_results:
+                    t = (r.get("title") or "").lower()
+                    if t and (t in kw_l or kw_l in t or t.split("（")[0] in kw_l):
+                        pick = dict(r)
+                        break
+                key = _job_key("gdstudio", str(pick["id"]))
+                with _lock:
+                    if key in _jobs and _jobs[key]["state"] == "downloading":
+                        self._send(200, {"ok": True, "already": True})
+                        return
+                    _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
+                threading.Thread(target=_run_download, args=("gdstudio", pick), daemon=True).start()
+                self._send(200, {"ok": True, "via": "gdstudio"})
+            except Exception as e:
+                self._send(500, {"error": f"qq->gd download failed: {e}"})
+            return
         if provider not in ingest.PROVIDERS or not song_id:
             self._send(400, {"error": "provider/id required"})
             return
