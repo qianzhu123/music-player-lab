@@ -232,6 +232,235 @@ def _job_key(provider: str, song_id: str) -> str:
     return f"{provider}:{song_id}"
 
 
+# ---- 云账号歌单（网易云 + QQ 音乐）------------------------------------------
+# 目的：拉取用户在网易云/QQ 音乐上的歌单和收藏，供 app 浏览、试听、一键加入本地曲库。
+# 凭据存电脑侧：网易云 = tools/.env 的 NETEASE_COOKIE；QQ = temp/qq_music_cred.json。
+
+NETEASE_UA = "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0"
+
+
+def _netease_cookie() -> str:
+    # .env 在仓库根（qr_login 写 tools/.env 是旧路径，实际 fill_missed/ingest 都用根 .env）
+    for rel in (".env", "tools/.env"):
+        try:
+            env_f = ROOT / rel
+            for line in env_f.read_text(encoding="utf-8").splitlines():
+                if line.startswith("NETEASE_COOKIE="):
+                    return line.split("=", 1)[1].strip()
+        except Exception:
+            continue
+    return os.environ.get("NETEASE_COOKIE", "")
+
+
+def _ne_get(url: str) -> dict:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": NETEASE_UA, "Referer": "https://music.163.com/",
+        "Cookie": f"MUSIC_U={_netease_cookie()}"})
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+def _ne_uid() -> int | None:
+    try:
+        d = _ne_get("https://music.163.com/api/nuser/account/get")
+        return (d.get("profile") or {}).get("userId")
+    except Exception:
+        return None
+
+
+def ne_playlists() -> list[dict]:
+    """网易云用户歌单列表。"""
+    uid = _ne_uid()
+    if not uid:
+        return []
+    d = _ne_get(f"https://music.163.com/api/user/playlist/?uid={uid}&limit=50&offset=0")
+    out = []
+    for p in d.get("playlist", []):
+        out.append({"id": str(p["id"]), "name": p.get("name", ""),
+                    "count": p.get("trackCount", 0)})
+    return out
+
+
+def ne_playlist_tracks(pid: str) -> list[dict]:
+    """网易云歌单曲目（含每首 fee 与试听 URL 可解性）。"""
+    d = _ne_get(f"https://music.163.com/api/playlist/detail?id={pid}")
+    out = []
+    for t in d.get("result", {}).get("tracks", []):
+        out.append({
+            "id": str(t["id"]), "title": t.get("name", ""),
+            "artist": "/".join(a["name"] for a in t.get("artists", [])),
+            "album": (t.get("album") or {}).get("name", ""),
+            "fee": t.get("fee"),
+            "cover": ((t.get("album") or {}).get("picUrl") or ""),
+        })
+    return out
+
+
+# QQ 音乐（qqmusic-api-python，异步库套线程 loop 跑）
+
+QQ_CRED_FILE = ROOT / "temp" / "qq_music_cred.json"
+_qq_client = None
+
+
+def _qq_loop():
+    global _qq_loop_obj
+    try:
+        _qq_loop_obj
+    except NameError:
+        pass
+    return None
+
+
+import asyncio  # noqa: E402
+
+_qq_loop_obj: asyncio.AbstractEventLoop | None = None
+
+
+def _qq_run(coro):
+    """在常驻后台 loop 里跑 QQ API 的协程，阻塞拿结果。"""
+    global _qq_loop_obj
+    if _qq_loop_obj is None or _qq_loop_obj.is_closed():
+        _qq_loop_obj = asyncio.new_event_loop()
+        threading.Thread(target=_qq_loop_obj.run_forever, daemon=True).start()
+    return asyncio.run_coroutine_threadsafe(coro, _qq_loop_obj).result(timeout=30)
+
+
+def _qq_credential():
+    try:
+        import json as _json
+        data = _json.loads(QQ_CRED_FILE.read_text(encoding="utf-8"))
+        from qqmusic_api import Credential
+        return Credential(**data)
+    except Exception:
+        return None
+
+
+def _qq_client_new():
+    from qqmusic_api import Client
+    c = Client()
+    cred = _qq_credential()
+    if cred is not None:
+        c.credential = cred
+    return c
+
+
+def qq_qr_start() -> dict:
+    """生成 QQ 登录二维码（PNG bytes base64），开始轮询。"""
+    import base64
+    from qqmusic_api.models.login import QRLoginType
+    c = _qq_client_new()
+    qr = _qq_run(c.login.get_qrcode(QRLoginType.QQ))
+    _qq_state.update(status="waiting", msg="用 QQ/微信扫码（QQ音乐 App）",
+                     qr_b64=base64.b64encode(qr.data).decode(), client=c, qr=qr)
+    return {"ok": True}
+
+
+def qq_qr_poll() -> dict:
+    """轮询扫码状态；done 时保存凭据到 temp/qq_music_cred.json。"""
+    c = _qq_state.get("client")
+    qr = _qq_state.get("qr")
+    if c is None or qr is None:
+        return {"status": _qq_state.get("status", "idle"), "msg": _qq_state.get("msg", "")}
+    if _qq_state.get("status") == "done":
+        return {"status": "done", "msg": _qq_state["msg"]}
+    try:
+        result = _qq_run(c.login.check_qrcode(qr))
+        # QRLoginResult: {event: QRCodeLoginEvents, credential: Credential|None}
+        from qqmusic_api.models.login import QRCodeLoginEvents
+        ev = getattr(result, "event", None)
+        if ev == QRCodeLoginEvents.DONE:
+            cred = getattr(result, "credential", None)
+            if cred is not None:
+                QQ_CRED_FILE.write_text(json.dumps(cred.model_dump(), ensure_ascii=False),
+                                        encoding="utf-8")
+                _qq_state.update(status="done", msg="登录成功")
+                return {"status": "done", "msg": "登录成功"}
+            _qq_state.update(status="failed", msg="登录完成但未取到凭据")
+            return {"status": "failed", "msg": _qq_state["msg"]}
+        if ev == QRCodeLoginEvents.CONF:
+            _qq_state["msg"] = "已扫码，请在 QQ 上确认"
+            return {"status": "waiting", "msg": _qq_state["msg"]}
+        if ev == QRCodeLoginEvents.TIMEOUT:
+            # 过期：重新生成二维码
+            qq_qr_start()
+            _qq_state["msg"] = "二维码已刷新，请重新扫码"
+            return {"status": "refreshed", "msg": _qq_state["msg"],
+                    "qr_b64": _qq_state.get("qr_b64", "")}
+        _qq_state["msg"] = "等待扫码…"
+        return {"status": "waiting", "msg": _qq_state["msg"]}
+    except Exception as e:
+        return {"status": "waiting", "msg": f"轮询中: {str(e)[:60]}"}
+
+
+_qq_state: dict = {"status": "idle", "msg": ""}
+
+
+def _qq_uin() -> str:
+    cred = _qq_credential()
+    if cred is None:
+        raise RuntimeError("QQ 音乐未登录")
+    return str(cred.musicid or cred.str_musicid or "")
+
+
+def qq_playlists() -> list[dict]:
+    """QQ 音乐用户自建歌单 + 收藏歌单。
+
+    真实 API（qqmusic-api 0.9.0 实测确认）：
+    - c.user.get_created_songlist(uin)  → resp.playlists (UserCreatedSonglistItem)
+    - c.user.get_fav_songlist(euin)     → resp.items   (UserFavSonglistItem)
+    """
+    c = _qq_client_new()
+    uin = _qq_uin()
+    out = []
+    d = _qq_run(c.user.get_created_songlist(uin))
+    for item in (getattr(d, "playlists", None) or []):
+        out.append({"id": str(getattr(item, "id", "")),
+                    "name": getattr(item, "title", ""),
+                    "count": int(getattr(item, "songnum", 0)),
+                    "dirid": str(getattr(item, "dirid", 0) or 0)})
+    try:
+        d2 = _qq_run(c.user.get_fav_songlist(uin))
+        for item in (getattr(d2, "items", None) or []):
+            out.append({"id": str(getattr(item, "id", "")),
+                        "name": "❤ " + str(getattr(item, "title", "")),
+                        "count": int(getattr(item, "songnum", 0)),
+                        "dirid": str(getattr(item, "dirid", 0) or 0)})
+    except Exception:
+        pass  # 收藏列表拉不到不阻塞自建列表
+    return [p for p in out if p["id"] and p["id"] not in ("0", "")]
+
+
+def qq_playlist_tracks(pid: str, dirid: str = "0") -> list[dict]:
+    """QQ 歌单曲目：c.songlist.get_detail(songlist_id, dirid, num=大值)。
+
+    返回 resp.songs（models.base.Song: mid/name/singer/album/pay/interval）。
+    """
+    c = _qq_client_new()
+    d = _qq_run(c.songlist.get_detail(int(pid), int(dirid or 0), num=300))
+    songs = getattr(d, "songs", None) or []
+    out = []
+    for s in songs:
+        singers = getattr(s, "singer", None) or []
+        album = getattr(s, "album", None)
+        pay = getattr(s, "pay", None)
+        fee = None
+        if pay is not None:
+            pay_track = getattr(pay, "pay_trackprice", 0)
+            fee = 1 if (getattr(pay, "pay_play", 0) or pay_track) else 0
+        cover = ""
+        alb_mid = getattr(album, "mid", "") if album else ""
+        if alb_mid:
+            cover = f"https://y.gtimg.cn/music/photo_new/T002R300x300M000{alb_mid}.jpg"
+        out.append({
+            "id": str(getattr(s, "mid", "") or getattr(s, "id", "")),
+            "title": getattr(s, "title", "") or getattr(s, "name", ""),
+            "artist": "/".join(getattr(x, "name", "") for x in singers),
+            "album": getattr(album, "title", "") if album else "",
+            "fee": fee,
+            "cover": cover,
+        })
+    return out
+
+
 def _run_download(provider: str, pick: dict):
     key = _job_key(provider, pick["id"])
     try:
@@ -333,6 +562,49 @@ class Handler(BaseHTTPRequestHandler):
             st = dict(_qr_state)
             st.pop("qr", None)  # qr 数据量大，单独走 /qr.png
             self._send(200, st)
+        elif u.path == "/qq_qr_start":
+            try:
+                qq_qr_start()
+                self._send(200, {"ok": True})
+            except Exception as e:
+                self._send(500, {"error": f"qr start failed: {e}"})
+        elif u.path == "/qq_qr_state":
+            st = qq_qr_poll()
+            if _qq_state.get("qr_b64"):
+                st["qr_b64"] = _qq_state["qr_b64"]
+            self._send(200, st)
+        elif u.path == "/cloud_playlists":
+            # GET /cloud_playlists?platform=netease|qq
+            platform = (q.get("platform") or [""])[0]
+            try:
+                pls = ne_playlists() if platform == "netease" else qq_playlists()
+                self._send(200, {"playlists": pls})
+            except Exception as e:
+                self._send(500, {"error": f"{platform} playlists failed: {e}"})
+        elif u.path == "/cloud_tracks":
+            # GET /cloud_tracks?platform=netease|qq&pid=<歌单id>&dirid=<QQ目录id>
+            platform = (q.get("platform") or [""])[0]
+            pid = (q.get("pid") or [""])[0]
+            dirid = (q.get("dirid") or ["0"])[0]
+            try:
+                tracks = (ne_playlist_tracks(pid) if platform == "netease"
+                          else qq_playlist_tracks(pid, dirid))
+                self._send(200, {"tracks": tracks})
+            except Exception as e:
+                self._send(500, {"error": f"{platform} tracks failed: {e}"})
+        elif u.path == "/cloud_preview":
+            # GET /cloud_preview?platform=netease&sid=<songId> -> 试听 URL
+            platform = (q.get("platform") or [""])[0]
+            sid = (q.get("sid") or [""])[0]
+            try:
+                if platform == "netease":
+                    from provider_netease import netease_url
+                    url, _ext = netease_url(sid, 320000, _netease_cookie())
+                    self._send(200, {"url": url})
+                else:
+                    self._send(400, {"error": "qq preview via app direct, not supported"})
+            except Exception as e:
+                self._send(500, {"error": f"preview failed: {e}"})
         elif u.path == "/qr.png":
             if _qr_state.get("qr"):
                 try:
@@ -428,12 +700,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "provider/id required"})
             return
         # re-search to rebuild the pick dict (ids are stable per provider)
+        pick = None
         try:
             results = ingest.PROVIDERS[provider]["search"](body.get("kw", ""), 20)
+            pick = next((r for r in results if str(r["id"]) == song_id), None)
         except Exception as e:
             self._send(500, {"error": f"search failed: {e}"})
             return
-        pick = next((r for r in results if str(r["id"]) == song_id), None)
+        if pick is None:
+            # 搜索结果里没这个 id（网易云 web 搜索对部分曲库 id 有盲区，
+            # 但 song/detail 和播放直链都认）——直接按详情构造 pick，
+            # 交给 download_one 走正常的取流+打标管道。
+            try:
+                if provider == "netease":
+                    meta = ingest.netease_meta(song_id)
+                    if meta.get("title"):
+                        pick = {"provider": "netease", "id": song_id,
+                                "contentId": "", "songId": song_id,
+                                "title": meta.get("title") or "",
+                                "artist": meta.get("artist") or "",
+                                "album": meta.get("album") or "",
+                                "fee": meta.get("fee")}
+            except Exception:
+                pass
         if pick is None:
             self._send(404, {"error": "song not found in search results"})
             return

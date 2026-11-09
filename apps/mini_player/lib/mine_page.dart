@@ -1,12 +1,16 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cache_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'play_stats.dart';
 import 'playlist_page.dart';
-import 'subsonic.dart';
+import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
 import 'updater.dart' show kAppVersionName;
 
@@ -100,6 +104,60 @@ class _MinePageState extends State<MinePage> {
     await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => TrashPage(client: widget.client, handler: widget.handler)));
     if (mounted) _load(); // refreshed counts after restore/purge
+  }
+
+  // ---- 云账号绑定（v2.9.8）------------------------------------------------
+  // 网易云：服务端 /qr_start 起 loop，/qr_state 轮询，/qr.png 出图。
+  // QQ：/qq_qr_start 生成（qr_b64 内嵌在状态 JSON 里），/qq_qr_state 轮询。
+
+  String get _serverBase => serverBase(widget.client.server);
+
+  void _openBindSheet() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('绑定云账号', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_outlined, color: Color(0xFFE53935)),
+              title: const Text('网易云音乐'),
+              subtitle: const Text('扫码登录（网易云 App 扫一扫）',
+                  style: TextStyle(fontSize: 12)),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _openQrDialog('netease');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_queue_outlined, color: Color(0xFF26A69A)),
+              title: const Text('QQ 音乐'),
+              subtitle: const Text('扫码登录（QQ / 微信）',
+                  style: TextStyle(fontSize: 12)),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _openQrDialog('qq');
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openQrDialog(String platform) {
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => _QrBindDialog(serverBase: _serverBase, platform: platform),
+    );
   }
 
   @override
@@ -201,6 +259,13 @@ class _MinePageState extends State<MinePage> {
                 subtitle: const Text('删除的歌保留 30 天，可恢复',
                     style: TextStyle(fontSize: 12)),
                 onTap: _openTrash,
+              ),
+              ListTile(
+                leading: const Icon(Icons.account_circle, color: Color(0xFFE53935)),
+                title: const Text('云账号绑定'),
+                subtitle: const Text('绑定网易云 / QQ 音乐，拉取我的歌单',
+                    style: TextStyle(fontSize: 12)),
+                onTap: _openBindSheet,
               ),
               ListTile(
                 leading: const Icon(Icons.download_for_offline,
@@ -418,6 +483,151 @@ class _StarredListPageState extends State<StarredListPage> {
                 onTap: () => widget.handler.playNow(songs!, i),
               ),
             ),
+    );
+  }
+}
+
+/// 云账号扫码绑定弹窗（v2.9.8）：netease 走 /qr_start+/qr_state+/qr.png，
+/// QQ 走 /qq_qr_start+/qq_qr_state（qr_b64 内嵌 JSON）。done 后自动关闭。
+class _QrBindDialog extends StatefulWidget {
+  final String serverBase;
+  final String platform; // netease | qq
+  const _QrBindDialog({required this.serverBase, required this.platform});
+
+  @override
+  State<_QrBindDialog> createState() => _QrBindDialogState();
+}
+
+class _QrBindDialogState extends State<_QrBindDialog> {
+  String status = 'starting';
+  String msg = '生成二维码中…';
+  Uint8List? qrPng; // 解码后的二维码图（netease 从 /qr.png 拉的 PNG；qq 从 base64 解）
+  bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    try {
+      final ep = widget.platform == 'qq' ? '/qq_qr_start' : '/qr_start';
+      await http
+          .get(Uri.parse('${widget.serverBase}$ep'))
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _started = true);
+      _poll();
+    }
+  }
+
+  Future<void> _poll() async {
+    while (mounted && (status == 'starting' || status == 'waiting' || status == 'refreshed')) {
+      try {
+        final ep = widget.platform == 'qq' ? '/qq_qr_state' : '/qr_state';
+        final r = await http
+            .get(Uri.parse('${widget.serverBase}$ep'))
+            .timeout(const Duration(seconds: 10));
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        if (!mounted) return;
+        var st = '${j['status'] ?? 'waiting'}';
+        var m = '${j['msg'] ?? ''}';
+        // 网易云：waiting 状态下从 /qr.png 拉图（服务端自动刷新二维码）
+        if (widget.platform == 'netease' &&
+            (st == 'waiting' || st == 'starting') &&
+            qrPng == null) {
+          try {
+            final img = await http
+                .get(Uri.parse('${widget.serverBase}/qr.png?t=${DateTime.now().millisecondsSinceEpoch}'))
+                .timeout(const Duration(seconds: 8));
+            if (img.statusCode == 200 && mounted) qrPng = img.bodyBytes;
+          } catch (_) {}
+        }
+        // QQ：qr_b64 内嵌在状态 JSON
+        if (widget.platform == 'qq') {
+          final b64 = '${j['qr_b64'] ?? ''}';
+          if (b64.isNotEmpty && mounted) {
+            try {
+              qrPng = base64Decode(b64);
+            } catch (_) {}
+          }
+        }
+        if (st == 'done' && widget.platform == 'netease' && m.contains('登录成功')) {
+          // 网易云 done → 凭据已在服务端生效；提示后自动关闭
+        }
+        setState(() {
+          status = st;
+          msg = m;
+        });
+        if (st == 'done') {
+          await Future.delayed(const Duration(milliseconds: 900));
+          if (mounted) Navigator.of(context).pop();
+          return;
+        }
+        if (st == 'failed') return;
+      } catch (_) {}
+      await Future.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  @override
+  void dispose() {
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.platform == 'netease' ? '网易云音乐' : 'QQ 音乐';
+    return AlertDialog(
+      title: Text('绑定$name'),
+      content: SizedBox(
+        width: 260,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (qrPng != null && status != 'done')
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Image.memory(qrPng!, width: 200, height: 200),
+              )
+            else if (status == 'done')
+              const Icon(Icons.check_circle, color: Color(0xFF26A69A), size: 64)
+            else if (status == 'failed')
+              const Icon(Icons.error_outline, color: Colors.redAccent, size: 64)
+            else
+              const Padding(
+                padding: EdgeInsets.all(32),
+                child: CircularProgressIndicator(),
+              ),
+            const SizedBox(height: 12),
+            Text(msg,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.grey.shade700)),
+            if (status == 'waiting')
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  widget.platform == 'netease'
+                      ? '打开网易云 App → 扫一扫'
+                      : '打开 QQ 音乐 App → 扫一扫（QQ/微信登录）',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
     );
   }
 }

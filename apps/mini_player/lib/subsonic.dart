@@ -2,6 +2,12 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 下载服务基址（= Navidrome 主机 :45332）：搜索下载/云账号/统计共用。
+String serverBase(String navidromeServer) {
+  final u = Uri.parse(navidromeServer);
+  return '${u.scheme}://${u.host}:45332';
+}
+
 /// Subsonic API client for Navidrome.
 /// All calls are GET with u/p/v/c/f params; auth = user + plain password
 /// (Navidrome accepts plain p= on LAN, or token+salt MD5 — we use token+salt
