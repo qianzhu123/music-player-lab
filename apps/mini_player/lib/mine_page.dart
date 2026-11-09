@@ -137,12 +137,12 @@ class _MinePageState extends State<MinePage> {
             ListTile(
               leading: const Icon(Icons.cloud_queue_outlined, color: Color(0xFF26A69A)),
               title: const Text('QQ 音乐'),
-              subtitle: const Text('扫码登录（QQ / 微信）',
+              subtitle: const Text('手机号 + 短信验证码登录',
                   style: TextStyle(fontSize: 12)),
               trailing: const Icon(Icons.chevron_right),
               onTap: () {
                 Navigator.of(ctx).pop();
-                _openQrDialog('qq');
+                _openPhoneLoginDialog();
               },
             ),
             const SizedBox(height: 8),
@@ -157,6 +157,14 @@ class _MinePageState extends State<MinePage> {
       context: context,
       barrierDismissible: true,
       builder: (ctx) => _QrBindDialog(serverBase: _serverBase, platform: platform),
+    );
+  }
+
+  void _openPhoneLoginDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => _QqPhoneLoginDialog(serverBase: _serverBase),
     );
   }
 
@@ -534,28 +542,28 @@ class _QrBindDialogState extends State<_QrBindDialog> {
         if (!mounted) return;
         var st = '${j['status'] ?? 'waiting'}';
         var m = '${j['msg'] ?? ''}';
-        // 网易云：waiting 状态下从 /qr.png 拉图（服务端自动刷新二维码）
-        if (widget.platform == 'netease' &&
-            (st == 'waiting' || st == 'starting') &&
-            qrPng == null) {
-          try {
-            final img = await http
-                .get(Uri.parse('${widget.serverBase}/qr.png?t=${DateTime.now().millisecondsSinceEpoch}'))
-                .timeout(const Duration(seconds: 8));
-            if (img.statusCode == 200 && mounted) qrPng = img.bodyBytes;
-          } catch (_) {}
+        // 网易云：waiting 状态下从 /qr.png 拉图；refreshed 时清掉旧图强制重拉
+        if (widget.platform == 'netease') {
+          if (st == 'refreshed') qrPng = null;
+          if ((st == 'waiting' || st == 'starting') && qrPng == null) {
+            try {
+              final img = await http
+                  .get(Uri.parse('${widget.serverBase}/qr.png?t=${DateTime.now().millisecondsSinceEpoch}'))
+                  .timeout(const Duration(seconds: 8));
+              if (img.statusCode == 200 && mounted) qrPng = img.bodyBytes;
+            } catch (_) {}
+          }
         }
-        // QQ：qr_b64 内嵌在状态 JSON
+        // QQ：qr_b64 内嵌在状态 JSON（服务端 TIMEOUT 自动换码，图必须跟着换）
         if (widget.platform == 'qq') {
           final b64 = '${j['qr_b64'] ?? ''}';
           if (b64.isNotEmpty && mounted) {
             try {
-              qrPng = base64Decode(b64);
+              final newPng = base64Decode(b64);
+              // 与当前图不同才更新（避免每 2s 无谓重建 Image）
+              if (qrPng == null || !_bytesEq(qrPng!, newPng)) qrPng = newPng;
             } catch (_) {}
           }
-        }
-        if (st == 'done' && widget.platform == 'netease' && m.contains('登录成功')) {
-          // 网易云 done → 凭据已在服务端生效；提示后自动关闭
         }
         setState(() {
           status = st;
@@ -570,6 +578,14 @@ class _QrBindDialogState extends State<_QrBindDialog> {
       } catch (_) {}
       await Future.delayed(const Duration(seconds: 2));
     }
+  }
+
+  static bool _bytesEq(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
@@ -615,7 +631,7 @@ class _QrBindDialogState extends State<_QrBindDialog> {
                 child: Text(
                   widget.platform == 'netease'
                       ? '打开网易云 App → 扫一扫'
-                      : '打开 QQ 音乐 App → 扫一扫（QQ/微信登录）',
+                      : '用 QQ（手机 QQ）右上角扫一扫，不是 QQ 音乐 App',
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
                 ),
               ),
@@ -626,6 +642,144 @@ class _QrBindDialogState extends State<_QrBindDialog> {
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
+/// QQ 音乐手机号+验证码登录弹窗（v2.9.9）：
+/// /qq_send_authcode?phone= 发码 → /qq_phone_login?phone=&code= 换凭据。
+class _QqPhoneLoginDialog extends StatefulWidget {
+  final String serverBase;
+  const _QqPhoneLoginDialog({required this.serverBase});
+
+  @override
+  State<_QqPhoneLoginDialog> createState() => _QqPhoneLoginDialogState();
+}
+
+class _QqPhoneLoginDialogState extends State<_QqPhoneLoginDialog> {
+  final phoneCtrl = TextEditingController();
+  final codeCtrl = TextEditingController();
+  String msg = '输入手机号，点「发验证码」';
+  bool sending = false;
+  bool loggingIn = false;
+  bool codeSent = false;
+
+  @override
+  void dispose() {
+    phoneCtrl.dispose();
+    codeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendCode() async {
+    final phone = phoneCtrl.text.trim();
+    if (phone.length < 11) {
+      setState(() => msg = '手机号格式不对（11 位）');
+      return;
+    }
+    setState(() {
+      sending = true;
+      msg = '发送中…';
+    });
+    try {
+      final r = await http.get(Uri.parse(
+              '${widget.serverBase}/qq_send_authcode?phone=$phone'))
+          .timeout(const Duration(seconds: 15));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      if (!mounted) return;
+      final ok = j['ok'] == true;
+      setState(() {
+        sending = false;
+        codeSent = ok;
+        msg = '${j['msg'] ?? ''}${ok ? '，填入验证码后点登录' : ''}';
+      });
+    } catch (e) {
+      if (mounted) setState(() { sending = false; msg = '发送失败：$e'; });
+    }
+  }
+
+  Future<void> _login() async {
+    final phone = phoneCtrl.text.trim();
+    final code = codeCtrl.text.trim();
+    if (code.isEmpty) {
+      setState(() => msg = '先填验证码');
+      return;
+    }
+    setState(() {
+      loggingIn = true;
+      msg = '登录中…';
+    });
+    try {
+      final r = await http.get(Uri.parse(
+              '${widget.serverBase}/qq_phone_login?phone=$phone&code=$code'))
+          .timeout(const Duration(seconds: 20));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      if (!mounted) return;
+      if (j['ok'] == true) {
+        setState(() { loggingIn = false; msg = '✅ 登录成功'; });
+        await Future.delayed(const Duration(milliseconds: 800));
+        if (mounted) Navigator.of(context).pop();
+      } else {
+        setState(() { loggingIn = false; msg = '${j['msg'] ?? '登录失败'}'; });
+      }
+    } catch (e) {
+      if (mounted) setState(() { loggingIn = false; msg = '登录失败：$e'; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('QQ 音乐登录'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: phoneCtrl,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: '手机号',
+              prefixText: '+86 ',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: codeCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: '短信验证码',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: sending ? null : _sendCode,
+                child: Text(sending ? '…' : '发验证码'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(msg,
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+        FilledButton(
+          onPressed: (loggingIn || !codeSent) ? null : _login,
+          child: Text(loggingIn ? '登录中…' : '登录'),
         ),
       ],
     );

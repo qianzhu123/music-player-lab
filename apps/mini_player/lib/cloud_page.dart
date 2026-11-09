@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:just_audio/just_audio.dart' show AudioPlayer;
 
 import 'audio_handler.dart' show AudioHandler;
 import 'subsonic.dart' show Song, Subsonic, serverBase;
@@ -123,6 +124,8 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   List<dynamic>? tracks;
   Set<String> adding = {}; // 正在入库的曲目 id
   Set<String> added = {}; // 已成功入库（本次会话内）
+  Set<String> inLibrary = {}; // 本地曲库已有的曲目（按 标题|歌手 匹配）
+  Map<String, Song> localBySongKey = {}; // 「标题|歌手」小写 -> 本地 Song
   // 试听状态
   String? previewSid;
   bool previewLoading = false;
@@ -131,6 +134,36 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   void initState() {
     super.initState();
     _load();
+    _matchLocal();
+  }
+
+  /// 本地已有匹配：按「标题+歌手」归一化比对（云 id 与本地 Navidrome id 无关联）。
+  Future<void> _matchLocal() async {
+    try {
+      final all = await widget.client.allSongs();
+      final map = <String, Song>{};
+      for (final s in all) {
+        map['${_norm(s.title)}|${_norm(s.artist)}'] = s;
+      }
+      if (mounted) setState(() => localBySongKey = map);
+    } catch (_) {}
+  }
+
+  static String _norm(String s) {
+    // 去空白/括号段/大小写差异：聚合源文件名和云标题风格常不同
+    final t = s.toLowerCase().replaceAll(RegExp(r'\s|（[^）]*）|\([^)]*\)'), '');
+    return t;
+  }
+
+  bool _isInLibrary(Map<String, dynamic> t) {
+    final key = '${_norm('${t['title']}')}|${_norm('${t['artist']}')}';
+    if (localBySongKey.containsKey(key)) return true;
+    // 歌手串可能是「A/B」多歌手：任一匹配也算
+    for (final a in '${t['artist']}'.split('/')) {
+      final k2 = '${_norm('${t['title']}')}|${_norm(a)}';
+      if (localBySongKey.containsKey(k2)) return true;
+    }
+    return false;
   }
 
   Future<void> _load() async {
@@ -149,17 +182,22 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   }
 
   /// 加入本地曲库 = 走搜索下载管道：把歌名+歌手丢给 /download（netease 源，
-  /// 服务端自动回退聚合源）。加入成功后 Navidrome 扫描，本地曲库即可见。
+  /// 服务端自动回退聚合源；QQ 源服务端直接转聚合源挑同名曲）。
+  /// 加入成功后 Navidrome 扫描，本地曲库即可见。
   Future<void> _addToLibrary(Map<String, dynamic> t) async {
     final sid = '${t['id']}';
     if (adding.contains(sid) || added.contains(sid)) return;
+    if (_isInLibrary(t)) {
+      showAppToast(context, '「${t['title']}」已在本地曲库');
+      return;
+    }
     setState(() => adding.add(sid));
     try {
       final base = serverBase(widget.client.server);
       final r = await http.post(Uri.parse('$base/download'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'provider': 'netease',
+            'provider': widget.platform,
             'id': t['id'],
             'kw': '${t['title']} ${t['artist']}',
           })).timeout(const Duration(seconds: 15));
@@ -182,8 +220,8 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     }
   }
 
-  /// 试听：网易云免费曲服务端解 URL 后直接播（用 AudioPlayer 太重，
-  /// 这里起一个独立播放动作交给 AudioHandler 的 preview 通道）。
+  /// 试听：服务端解 URL 后直接播（网易云免费/fee=8 都能解；QQ 登录后解 128k）。
+  /// 播放失败（断网/直链失效）也要给 toast——云页看不到主页的 playError 条。
   Future<void> _preview(Map<String, dynamic> t) async {
     final sid = '${t['id']}';
     setState(() {
@@ -199,18 +237,24 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
       if (!mounted) return;
       setState(() => previewLoading = false);
       if (url == null || url.isEmpty) {
-        showAppToast(context, '「${t['title']}」试听不可用（需 VIP）');
+        showAppToast(context, '「${t['title']}」试听不可用（VIP 版权曲，免费源解不出）');
         return;
       }
       // 构造一个临时 Song 直接播（streamUrl 用服务端解析出的直链）
       final song = Song(
-        id: sid,
+        id: 'cloud_${widget.platform}_$sid',
         title: '${t['title']}',
         artist: '${t['artist']}',
         album: '${t['album'] ?? ''}',
         streamUrl: url,
       );
-      widget.handler.playNow([song], 0);
+      await widget.handler.playNow([song], 0);
+      // 播放是否真的起来：短暂等待后看底层播放器状态，失败弹提示
+      await Future.delayed(const Duration(milliseconds: 2500));
+      if (!mounted) return;
+      if (!widget.handler.player.playing) {
+        showAppToast(context, '「${t['title']}」播放失败：直链可能已失效，点 + 入库改走下载');
+      }
     } catch (e) {
       if (mounted) {
         setState(() => previewLoading = false);
@@ -221,8 +265,9 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
 
   @override
   Widget build(BuildContext context) {
+    // VIP 禁点只针对网易云 fee=1（实测 fee=8 服务端也能解 320k URL）
     final isVip = (Map<String, dynamic> t) =>
-        widget.platform == 'netease' && (t['fee'] == 1 || t['fee'] == 8);
+        widget.platform == 'netease' && t['fee'] == 1;
     return Scaffold(
       appBar: AppBar(title: Text(widget.pname, overflow: TextOverflow.ellipsis)),
       body: tracks == null
@@ -237,7 +282,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                           style: const TextStyle(
                               fontSize: 12, color: Colors.grey)),
                       const Spacer(),
-                      Text('点♪试听 · 点+加入本地曲库',
+                      Text('点行试听 · 点+加入本地曲库',
                           style: TextStyle(
                               fontSize: 11, color: Colors.grey.shade500)),
                     ],
@@ -254,6 +299,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                         final isAdded = added.contains(sid);
                         final isBusy = adding.contains(sid);
                         final vip = isVip(t);
+                        final owned = _isInLibrary(t);
                         return ListTile(
                           dense: true,
                           leading: (t['cover'] ?? '').isNotEmpty
@@ -278,7 +324,23 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                       fontSize: 12,
                                       color: Colors.grey.shade500)),
                             ),
-                            if (vip) ...[
+                            if (owned) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF26A69A)
+                                      .withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text('已在本地',
+                                    style: TextStyle(
+                                        fontSize: 9,
+                                        color: Color(0xFF26A69A),
+                                        fontWeight: FontWeight.bold)),
+                              ),
+                            ] else if (vip) ...[
                               const SizedBox(width: 6),
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -295,8 +357,11 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                               ),
                             ],
                           ]),
-                          // 试听按钮（VIP 曲禁点）
-                          trailing: Row(
+                          // 试听按钮（VIP 曲禁点；已在本地也照常可试听）
+                          trailing: owned
+                              ? const Icon(Icons.check_circle,
+                                  size: 20, color: Color(0xFF26A69A))
+                              : Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
