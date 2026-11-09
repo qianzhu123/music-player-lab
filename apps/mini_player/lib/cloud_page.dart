@@ -155,15 +155,20 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     return t;
   }
 
-  bool _isInLibrary(Map<String, dynamic> t) {
+  bool _isInLibrary(Map<String, dynamic> t) => _localSong(t) != null;
+
+  /// 已在本地曲库的对应 Song（按「标题|歌手」归一化匹配）。
+  Song? _localSong(Map<String, dynamic> t) {
     final key = '${_norm('${t['title']}')}|${_norm('${t['artist']}')}';
-    if (localBySongKey.containsKey(key)) return true;
+    final hit = localBySongKey[key];
+    if (hit != null) return hit;
     // 歌手串可能是「A/B」多歌手：任一匹配也算
     for (final a in '${t['artist']}'.split('/')) {
       final k2 = '${_norm('${t['title']}')}|${_norm(a)}';
-      if (localBySongKey.containsKey(k2)) return true;
+      final hit2 = localBySongKey[k2];
+      if (hit2 != null) return hit2;
     }
-    return false;
+    return null;
   }
 
   Future<void> _load() async {
@@ -220,14 +225,30 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     }
   }
 
-  /// 试听：服务端解 URL 后直接播（网易云免费/fee=8 都能解；QQ 登录后解 128k）。
-  /// 播放失败（断网/直链失效）也要给 toast——云页看不到主页的 playError 条。
+  /// 试听：**本地曲库已有的歌直接播本地那首**（走离线缓存/Navidrome 流，
+  /// 不碰云直链——网易云喜欢的音乐大多是 fee=1，云源解不出但本地早就有了）。
+  /// 本地没有才走云端直链（fee=8 免费曲可解；fee=1 提示 VIP）。
+  /// 播放失败也要给 toast——云页看不到主页的 playError 条。
   Future<void> _preview(Map<String, dynamic> t) async {
     final sid = '${t['id']}';
     setState(() {
       previewSid = sid;
       previewLoading = true;
     });
+    // ① 本地命中：直接播本地 Song（含其 Navidrome 封面/时长/统计 id）
+    final local = _localSong(t);
+    if (local != null) {
+      await widget.handler.playNow([local], 0);
+      if (!mounted) return;
+      setState(() => previewLoading = false);
+      await Future.delayed(const Duration(milliseconds: 2500));
+      if (!mounted) return;
+      if (!widget.handler.player.playing) {
+        showAppToast(context, '「${t['title']}」本地播放失败（缓存可能被系统清理，稍后重试或重新缓存）');
+      }
+      return;
+    }
+    // ② 本地没有：走云直链
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_preview?platform=${widget.platform}&sid=${Uri.encodeComponent(sid)}'))
@@ -237,7 +258,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
       if (!mounted) return;
       setState(() => previewLoading = false);
       if (url == null || url.isEmpty) {
-        showAppToast(context, '「${t['title']}」试听不可用（VIP 版权曲，免费源解不出）');
+        showAppToast(context, '「${t['title']}」试听不可用（VIP 版权曲，免费源解不出；点 + 走聚合源下载）');
         return;
       }
       // 构造一个临时 Song 直接播（streamUrl 用服务端解析出的直链）
@@ -300,6 +321,8 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                         final isBusy = adding.contains(sid);
                         final vip = isVip(t);
                         final owned = _isInLibrary(t);
+                        // 已在本地：永远可点（播本地）；未在本地才受 VIP 限制
+                        final disabled = !owned && vip;
                         return ListTile(
                           dense: true,
                           leading: (t['cover'] ?? '').isNotEmpty
@@ -357,10 +380,27 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                               ),
                             ],
                           ]),
-                          // 试听按钮（VIP 曲禁点；已在本地也照常可试听）
+                          // 已在本地：右侧只有一个绿勾（播本地，无 + 需求）；
+                          // 未在本地：试听按钮 + 入库按钮
                           trailing: owned
-                              ? const Icon(Icons.check_circle,
-                                  size: 20, color: Color(0xFF26A69A))
+                              ? IconButton(
+                                  icon: previewLoading && previewSid == sid
+                                      ? const SizedBox(
+                                          width: 16, height: 16,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2))
+                                      : Icon(
+                                          previewSid == sid
+                                              ? Icons.graphic_eq
+                                              : Icons.play_circle_outline,
+                                          size: 22,
+                                          color: previewSid == sid
+                                              ? const Color(0xFF7C4DFF)
+                                              : const Color(0xFF26A69A),
+                                        ),
+                                  tooltip: '播放本地缓存',
+                                  onPressed: () => _preview(t),
+                                )
                               : Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -380,7 +420,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                             : null,
                                       ),
                                 tooltip: vip ? '需 VIP，无法试听' : '试听',
-                                onPressed: vip ? null : () => _preview(t),
+                                onPressed: disabled ? null : () => _preview(t),
                               ),
                               // 入库按钮
                               isAdded
@@ -399,7 +439,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                         ),
                             ],
                           ),
-                          onTap: () => vip ? null : _preview(t),
+                          onTap: disabled ? null : () => _preview(t),
                         );
                       },
                     ),
