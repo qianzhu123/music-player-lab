@@ -330,18 +330,11 @@ class PlaylistDetailPage extends StatefulWidget {
 class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Playlist? pl;
   List<Song>? songs;
-  String? _playingId; // 播放控件用：当前曲 id
 
   @override
   void initState() {
     super.initState();
     _load();
-    widget.handler.mediaItem.listen((item) {
-      if (mounted) setState(() => _playingId = item?.id);
-    });
-    widget.handler.player.playingStream.listen((_) {
-      if (mounted) setState(() {});
-    });
   }
 
   Future<void> _load() async {
@@ -453,41 +446,8 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                         maxLines: 1, overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                             color: Colors.grey.shade500, fontSize: 12)),
-                                    // 播放控件（v2.9.13）：当前曲紫色图标可切暂停/继续
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          icon: Icon(
-                                            _playingId == s.id
-                                                ? (widget.handler.player.playing
-                                                    ? Icons.graphic_eq
-                                                    : Icons.play_circle_outline)
-                                                : Icons.play_circle_outline,
-                                            size: 22,
-                                            color: _playingId == s.id
-                                                ? const Color(0xFF7C4DFF)
-                                                : Colors.grey,
-                                          ),
-                                          tooltip: _playingId == s.id
-                                              ? (widget.handler.player.playing
-                                                  ? '正在播放'
-                                                  : '继续播放')
-                                              : '播放',
-                                          onPressed: () {
-                                            if (_playingId == s.id) {
-                                              widget.handler.player.playing
-                                                  ? widget.handler.pause()
-                                                  : widget.handler.play();
-                                            } else {
-                                              widget.handler.playNow(songs!, i);
-                                            }
-                                          },
-                                        ),
-                                        const Icon(Icons.drag_handle,
-                                            size: 18, color: Colors.grey),
-                                      ],
-                                    ),
+                                    trailing: const Icon(Icons.drag_handle,
+                                        size: 18, color: Colors.grey),
                                     onTap: () => widget.handler.playNow(songs!, i),
                                   ),
                                 );

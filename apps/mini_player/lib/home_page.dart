@@ -241,10 +241,6 @@ class _LibraryPageState extends State<LibraryPage> {
     // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
     widget.handler.mediaItem.listen(_onNowPlayingChanged);
     _scroll.addListener(_updateOffscreen);
-    // 播放控件（v2.9.13）：底层发声状态变化时刷新行内图标（播/停）
-    widget.handler.player.playingStream.listen((_) {
-      if (mounted) setState(() {});
-    });
     // 从离线变为已连接（点了连接按钮）后自动重载列表，拿到服务端顺序
     _wasConnected = widget.connected;
   }
@@ -530,18 +526,6 @@ class _LibraryPageState extends State<LibraryPage> {
                           client: widget.client,
                           starred: starredIds.contains(song.id),
                           onStar: () => _toggleStar(song),
-                          // 播放控件（v2.9.13）：当前曲可切暂停/继续；非当前曲点击入队并播
-                          isCurrent: _playingId == song.id,
-                          isAudioPlaying: widget.handler.player.playing,
-                          onPlayPause: () {
-                            if (_playingId == song.id) {
-                              widget.handler.player.playing
-                                  ? widget.handler.pause()
-                                  : widget.handler.play();
-                            } else {
-                              widget.handler.playNow(list, i);
-                            }
-                          },
                           onTap: () {
                             // 直接播放，不跳详情页（详情走底部迷你条）
                             widget.handler.playNow(list, i);
@@ -638,13 +622,6 @@ class SongTile extends StatelessWidget {
   final String? coverUrlOverride;
   final List<Widget> badges;
 
-  /// 播放控件（v2.9.13）：onPlayPause 非 null 时行尾加播放钮。
-  /// isCurrent=这行是正在播的曲（紫色图标），isAudioPlaying=底层正在发声
-  /// （当前曲按暂停/播放切换图标语义）。
-  final VoidCallback? onPlayPause;
-  final bool isCurrent;
-  final bool isAudioPlaying;
-
   const SongTile(
       {super.key,
       required this.song,
@@ -655,10 +632,7 @@ class SongTile extends StatelessWidget {
       this.onStar,
       this.trailing,
       this.coverUrlOverride,
-      this.badges = const [],
-      this.onPlayPause,
-      this.isCurrent = false,
-      this.isAudioPlaying = false});
+      this.badges = const []});
 
   @override
   Widget build(BuildContext context) {
@@ -704,22 +678,6 @@ class SongTile extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (onPlayPause != null)
-                IconButton(
-                  icon: Icon(
-                    isCurrent
-                        ? (isAudioPlaying
-                            ? Icons.graphic_eq // 正在播：均衡器（云页同款语义）
-                            : Icons.play_circle_outline) // 暂停中：可续播
-                        : Icons.play_circle_outline,
-                    size: 22,
-                    color: isCurrent ? const Color(0xFF7C4DFF) : Colors.grey,
-                  ),
-                  tooltip: isCurrent
-                      ? (isAudioPlaying ? '正在播放' : '继续播放')
-                      : '播放',
-                  onPressed: onPlayPause,
-                ),
               if (onStar != null)
                 IconButton(
                   icon: Icon(
