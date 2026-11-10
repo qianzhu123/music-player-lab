@@ -230,6 +230,16 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) setState(() => pinnedIds = ids.toSet());
   }
 
+  /// 从播放详情页返回后刷新：徽标 + 把置顶重新排到最上
+  /// （在播放页置顶/取消后回来立即生效，不用再进出一次）。
+  Future<void> _reapplyPinnedAfterPlayer() async {
+    await _refreshPinned();
+    final s = songs;
+    if (s == null || !mounted) return;
+    final sorted = await PinnedStore.apply(s, (x) => x.id);
+    if (mounted) setState(() => songs = sorted);
+  }
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -470,8 +480,12 @@ class _LibraryPageState extends State<LibraryPage> {
         ],
       ),
       bottomNavigationBar: PlayerBottomBar(
-        onOpenPlayer: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+        // await：从播放详情页返回后重读置顶（徽标+排序立即生效）
+        onOpenPlayer: () async {
+          await Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const PlayerBarHolder()));
+          if (mounted) _reapplyPinnedAfterPlayer();
+        },
       ),
       body: songs == null
           ? const Center(child: CircularProgressIndicator())
