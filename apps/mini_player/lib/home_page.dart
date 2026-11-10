@@ -8,7 +8,7 @@ import 'audio_handler.dart';
 import 'cloud_page.dart';
 import 'list_store.dart';
 import 'pinned_store.dart';
-import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bar.dart' show PlayerBarHolder, playerHandlerRef;
 import 'player_bottom_bar.dart';
 import 'playlist_page.dart';
 import 'search_download.dart';
@@ -91,6 +91,33 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         actions: [
+          // 倍速快切（v2.9.21）：显示当前倍速，点一下循环 1.0→1.25→1.5→2.0→0.5→1.0
+          ValueListenableBuilder<double>(
+            valueListenable: playerHandlerRef!.speed,
+            builder: (context, v, _) => GestureDetector(
+              onTap: () {
+                const cycle = [1.0, 1.25, 1.5, 2.0, 0.5];
+                final next = cycle[(cycle.indexWhere((x) => (x - v).abs() < 0.001) + 1) % cycle.length];
+                playerHandlerRef!.setSpeed(next);
+              },
+              child: Container(
+                margin: const EdgeInsets.only(right: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                      color: v == 1.0 ? Colors.grey.shade600 : const Color(0xFF7C4DFF)),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '${v == v.roundToDouble() ? v.toStringAsFixed(1) : v}x',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: v == 1.0 ? Colors.grey.shade500 : const Color(0xFF7C4DFF),
+                  ),
+                ),
+              ),
+            ),
+          ),
           // 连接/断开一体按钮（v2.9.18）：离线=连接电脑曲库；在线=断开走纯本地
           IconButton(
             icon: widget.connecting
