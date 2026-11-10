@@ -220,8 +220,15 @@ class _LibraryPageState extends State<LibraryPage> {
   List<Song>? songs;
   String filter = '';
   Set<String> starredIds = {};
+  Set<String> pinnedIds = {}; // 置顶歌曲 id（v2.9.15，徽标展示用）
   final ScrollController _scroll = ScrollController();
   final TextEditingController _filterCtrl = TextEditingController(); // 搜索框（X 清空用）
+
+  /// 重读置顶集合（徽标 + 排序都依赖；播放详情页置顶后回列表需刷新）。
+  Future<void> _refreshPinned() async {
+    final ids = await PinnedStore.all();
+    if (mounted) setState(() => pinnedIds = ids.toSet());
+  }
 
   @override
   void dispose() {
@@ -241,6 +248,7 @@ class _LibraryPageState extends State<LibraryPage> {
   void initState() {
     super.initState();
     _load();
+    _refreshPinned();
     // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
     widget.handler.mediaItem.listen(_onNowPlayingChanged);
     _scroll.addListener(_updateOffscreen);
@@ -263,6 +271,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _onNowPlayingChanged(asvc.MediaItem? item) {
     if (!mounted) return;
+    _refreshPinned(); // 切歌=可能刚在播放详情页动过置顶，顺带刷新徽标
     if (_playingId != item?.id) {
       setState(() {
         _playingId = item?.id;
@@ -535,6 +544,32 @@ class _LibraryPageState extends State<LibraryPage> {
                           client: widget.client,
                           starred: starredIds.contains(song.id),
                           onStar: () => _toggleStar(song),
+                          badges: [
+                            if (pinnedIds.contains(song.id))
+                              Container(
+                                margin: const EdgeInsets.only(left: 6),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF7C4DFF)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.push_pin,
+                                        size: 9, color: Color(0xFF7C4DFF)),
+                                    SizedBox(width: 2),
+                                    Text('置顶',
+                                        style: TextStyle(
+                                            fontSize: 9,
+                                            color: Color(0xFF7C4DFF),
+                                            fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                              ),
+                          ],
                           onTap: () {
                             // 直接播放，不跳详情页（详情走底部迷你条）
                             widget.handler.playNow(list, i);
