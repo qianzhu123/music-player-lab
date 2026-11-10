@@ -9,6 +9,8 @@ import 'cache_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'play_stats.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'playlist_page.dart';
 import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
@@ -350,6 +352,10 @@ class _TrashPageState extends State<TrashPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('回收站')),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+      ),
       body: items == null
           ? const Center(child: CircularProgressIndicator())
           : items!.isEmpty
@@ -443,6 +449,10 @@ class _StarredListPageState extends State<StarredListPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('收藏')),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+      ),
       body: songs == null
           ? const Center(child: CircularProgressIndicator())
           : ListView.builder(

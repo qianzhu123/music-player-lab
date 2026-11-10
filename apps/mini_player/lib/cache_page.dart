@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'offline_store.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
@@ -102,6 +104,10 @@ class _CachePageState extends State<CachePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('离线缓存管理')),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+      ),
       body: FutureBuilder<int>(
         future: OfflineStore.totalBytes(),
         builder: (context, snap) {

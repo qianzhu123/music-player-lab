@@ -3,9 +3,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'lyrics_view.dart';
+import 'pinned_store.dart';
 import 'playlist_page.dart';
 import 'queue_page.dart';
 import 'subsonic.dart';
+import 'toast.dart';
 /// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
@@ -65,11 +67,13 @@ class _PlayerFullState extends State<PlayerFull> {
             Text(item?.artist ?? '',
                 style: TextStyle(color: Colors.grey.shade400, fontSize: 14)),
             const SizedBox(height: 8),
-            // 收藏红心 + 加入歌单 + 歌词/封面切换
+            // 收藏红心 + 置顶 + 加入歌单 + 歌词/封面切换
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 _FavoriteButton(songId: item?.id),
+                // 置顶（v2.9.15）：固定在本地曲库最上方，不随新歌入库改变
+                if (item?.id != null) _PinButton(songId: item!.id!),
                 // 加入歌单（QQ 音乐式：弹层选歌单 / 新建）
                 if (item?.id != null && playerHandlerRef!.client != null)
                   IconButton(
@@ -206,6 +210,57 @@ class _FavoriteButtonState extends State<_FavoriteButton> {
     } catch (_) {
       if (mounted && _loadedFor == songId) setState(() => starred = false);
     }
+  }
+}
+
+/// 置顶按钮（v2.9.15）：把当前歌固定在本地曲库最上方（不随新歌入库改变）。
+class _PinButton extends StatefulWidget {
+  final String songId;
+  const _PinButton({required this.songId});
+
+  @override
+  State<_PinButton> createState() => _PinButtonState();
+}
+
+class _PinButtonState extends State<_PinButton> {
+  bool? pinned;
+
+  @override
+  void initState() {
+    super.initState();
+    PinnedStore.isPinned(widget.songId).then((v) {
+      if (mounted) setState(() => pinned = v);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _PinButton old) {
+    super.didUpdateWidget(old);
+    if (old.songId != widget.songId) {
+      pinned = null;
+      PinnedStore.isPinned(widget.songId).then((v) {
+        if (mounted) setState(() => pinned = v);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = pinned;
+    if (v == null) return const SizedBox(height: 48, width: 48);
+    return IconButton(
+      iconSize: 30,
+      icon: Icon(
+        v ? Icons.push_pin : Icons.push_pin_outlined,
+        color: v ? const Color(0xFF7C4DFF) : Colors.grey.shade400,
+      ),
+      tooltip: v ? '取消置顶' : '置顶（固定在本地曲库最上方）',
+      onPressed: () async {
+        final now = await PinnedStore.toggle(widget.songId);
+        if (mounted) setState(() => pinned = now);
+        showAppToast(context, now ? '已置顶，固定在本地曲库最上方' : '已取消置顶');
+      },
+    );
   }
 }
 

@@ -5,6 +5,9 @@ import 'package:http/http.dart' as http;
 
 import 'audio_handler.dart' show AudioHandler;
 import 'home_page.dart' show SongTile;
+import 'offline_store.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
 
@@ -28,6 +31,12 @@ class CloudPlaylistsPage extends StatefulWidget {
 
 class _CloudPlaylistsPageState extends State<CloudPlaylistsPage> {
   List<dynamic>? playlists;
+
+  /// 跳全屏播放页（共享底部迷你条入口）。
+  void _openPlayer() {
+    Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const PlayerBarHolder()));
+  }
 
   @override
   void initState() {
@@ -55,6 +64,7 @@ class _CloudPlaylistsPageState extends State<CloudPlaylistsPage> {
     final name = widget.platform == 'netease' ? '网易云音乐' : 'QQ 音乐';
     return Scaffold(
       appBar: AppBar(title: Text('$name · 我的歌单')),
+      bottomNavigationBar: PlayerBottomBar(onOpenPlayer: _openPlayer),
       body: playlists == null
           ? const Center(child: CircularProgressIndicator())
           : playlists!.isEmpty
@@ -124,6 +134,13 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   Set<String> adding = {}; // 正在入库的曲目 id
   Set<String> added = {}; // 已成功入库（本次会话内）
   Map<String, Song> localBySongKey = {}; // 「标题|歌手」小写 -> 本地 Song
+  Set<String> cachedIds = {}; // 已缓存到手机的云曲 id（v2.9.15）
+
+  /// 跳全屏播放页（共享底部迷你条入口）。
+  void _openPlayer() {
+    Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const PlayerBarHolder()));
+  }
 
   @override
   void initState() {
@@ -133,6 +150,128 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     widget.handler.urlResolver = _resolveUrl;
     _load();
     _matchLocal();
+    _loadCachedIds();
+  }
+
+  /// 已缓存到手机的云曲 id（「已在本地」徽标数据源之一，v2.9.15）。
+  Future<void> _loadCachedIds() async {
+    try {
+      final ids = await OfflineStore.cachedIds();
+      if (mounted) setState(() => cachedIds = ids);
+    } catch (_) {}
+  }
+
+  /// 该云曲是否"已在本地"：本地曲库匹配 或 已缓存到手机（可离线播）。
+  bool _isLocallyAvailable(Map<String, dynamic> t) {
+    if (_localSong(t) != null) return true;
+    return cachedIds.contains('cloud_${widget.platform}_${t['id']}');
+  }
+
+  Widget _badge(String text, Color bg, Color fg) => Container(
+        margin: const EdgeInsets.only(left: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 9, color: fg, fontWeight: FontWeight.bold)),
+      );
+
+  /// 长按菜单（v2.9.15）：缓存到手机（离线可播，不进曲库）/
+  /// 加入本地曲库（下载入 Navidrome）两个动作分开。
+  void _showTrackActions(Map<String, dynamic> t) {
+    final sid = '${t['id']}';
+    final cloudId = 'cloud_${widget.platform}_$sid';
+    final cached = cachedIds.contains(cloudId);
+    final inLib = _isInLibrary(t);
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text('「${t['title']}」',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: Icon(cached ? Icons.check_circle : Icons.download,
+                  color: cached ? const Color(0xFF26A69A) : null),
+              title: Text(cached ? '已缓存到手机' : '缓存到手机（离线可播，不进曲库）'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (!cached) _cacheToPhone(t);
+              },
+            ),
+            ListTile(
+              leading: Icon(inLib ? Icons.check_circle : Icons.library_add,
+                  color: inLib ? const Color(0xFF26A69A) : null),
+              title: Text(inLib ? '已在本地曲库' : '加入本地曲库（下载入曲库）'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (!inLib) _addToLibrary(t);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 缓存单首云曲到手机：解直链 → OfflineStore 落盘（id=cloud_<platform>_<sid>，
+  /// 与播放时 OfflineStore.exists 检查天然衔接——缓存后离线可播）。
+  Future<void> _cacheToPhone(Map<String, dynamic> t) async {
+    final sid = '${t['id']}';
+    final cloudId = 'cloud_${widget.platform}_$sid';
+    if (adding.contains(sid)) return;
+    setState(() => adding.add(sid));
+    try {
+      // 本地曲库命中：直接用本地 Song 的 Navidrome 流缓存
+      // （本地曲播的是 Navidrome id，缓 Navidrome id 才能被 _playAt 命中）
+      final local = _localSong(t);
+      final songId = local?.id ?? cloudId;
+      final url = local != null
+          ? local.streamUrl
+          : await _resolveUrl(Song(
+              id: cloudId,
+              title: '${t['title']}',
+              artist: '${t['artist']}',
+              album: '${t['album'] ?? ''}',
+              streamUrl: ''));
+      if (url == null || url.isEmpty) {
+        if (mounted) {
+          setState(() => adding.remove(sid));
+          showAppToast(context, '「${t['title']}」解不出音源（VIP 版权曲），无法缓存');
+        }
+        return;
+      }
+      final song = Song(
+        id: songId,
+        title: '${t['title']}',
+        artist: '${t['artist']}',
+        album: '${t['album'] ?? ''}',
+        streamUrl: url,
+      );
+      final failed = await OfflineStore.downloadAll([song], (_, __, ___) {});
+      if (!mounted) return;
+      setState(() {
+        adding.remove(sid);
+        if (failed == 0) cachedIds.add(songId);
+      });
+      showAppToast(context, failed == 0
+          ? '「${t['title']}」已缓存到手机'
+          : '「${t['title']}」缓存失败，稍后重试');
+    } catch (e) {
+      if (mounted) {
+        setState(() => adding.remove(sid));
+        showAppToast(context, '缓存失败：$e');
+      }
+    }
   }
 
   /// 从占位 Song 的 id（cloud_<platform>_<sid>）解直链。
@@ -310,6 +449,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(widget.pname, overflow: TextOverflow.ellipsis)),
+      bottomNavigationBar: PlayerBottomBar(onOpenPlayer: _openPlayer),
       body: tracks == null
           ? const Center(child: CircularProgressIndicator())
           : Column(
@@ -322,7 +462,7 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                           style: const TextStyle(
                               fontSize: 12, color: Colors.grey)),
                       const Spacer(),
-                      Text('点行播放 · 长按加入本地曲库',
+                      Text('点行播放 · 长按缓存/入库',
                           style: TextStyle(
                               fontSize: 11, color: Colors.grey.shade500)),
                     ],
@@ -356,10 +496,18 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                                   (t['cover'] ?? '').isNotEmpty
                               ? t['cover'] as String
                               : null,
+                          // 「已在本地」=本地曲库匹配 或 已缓存到手机；VIP 仅提示不禁点
+                          badges: [
+                            if (_isLocallyAvailable(t))
+                              _badge('已在本地', const Color(0xFF26A69A)
+                                  .withValues(alpha: 0.15), const Color(0xFF26A69A))
+                            else if (widget.platform == 'netease' && t['fee'] == 1)
+                              _badge('VIP', const Color(0xFFFFD54F), Colors.brown),
+                          ],
                           // 点行=整单入队播放（与本地曲库同形式，可反复切歌）；
-                          // 长按=加入本地曲库（对应本地曲库的长按加歌单）
+                          // 长按=弹菜单（缓存到手机 / 加入本地曲库）
                           onTap: () => _playFromList(t),
-                          onLongPress: () => _addToLibrary(t),
+                          onLongPress: () => _showTrackActions(t),
                         );
                       },
                     ),
