@@ -37,6 +37,28 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   Future<String?> Function(Song song)? urlResolver;
   int _cloudSkipStreak = 0; // 连续跳过计数（全 VIP 歌单防打转：跳满 30 停）
 
+  /// 播放倍速（v2.9.20）：支持任意合法值 0.25–4.0，持久化跨会话。
+  final ValueNotifier<double> speed = ValueNotifier(1.0);
+
+  /// 设置倍速并立即生效（切歌不重置——just_audio 的 speed 独立于音源）。
+  Future<void> setSpeed(double v) async {
+    final clamped = v.clamp(0.25, 4.0);
+    speed.value = clamped;
+    await player.setSpeed(clamped);
+    final sp = await SharedPreferences.getInstance();
+    await sp.setDouble('playback_speed', clamped);
+  }
+
+  /// 启动时恢复上次倍速（init 时调用，player 就绪前设置也安全）。
+  Future<void> _loadSpeed() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final v = sp.getDouble('playback_speed') ?? 1.0;
+      speed.value = v;
+      await player.setSpeed(v);
+    } catch (_) {}
+  }
+
   Timer? _listenTimer; // 计听时长的秒级心跳
   StreamSubscription<Duration>? _posSub; // 80% 计次监听
 
@@ -47,6 +69,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   AudioHandler(this.player) {
     _loadMode();
+    _loadSpeed(); // 恢复上次倍速
     _wipeLegacyCounts(); // v2.3.1：清除旧的“开始播放即计次”数据，改用 80% 规则重新计
     player.playerStateStream.listen((ps) {
       final playing = ps.playing;
