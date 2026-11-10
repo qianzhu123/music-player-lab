@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'audio_handler.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
@@ -153,6 +155,10 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('搜索下载')),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+      ),
       body: Column(
         children: [
           Padding(

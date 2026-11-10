@@ -7,6 +7,9 @@ import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cloud_page.dart';
 import 'list_store.dart';
+import 'pinned_store.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'playlist_page.dart';
 import 'search_download.dart';
 import 'subsonic.dart';
@@ -350,7 +353,9 @@ class _LibraryPageState extends State<LibraryPage> {
     // 隐藏回收站里的歌。排序不再本地覆盖：allSongs 已按服务端顺序
     // （电脑管理页拖动的顺序）排好，本地顺序表彻底退役，两端一致。
     final hidden = await ListStore.hiddenIds();
-    final visible = s.where((x) => !hidden.contains(x.id)).toList();
+    var visible = s.where((x) => !hidden.contains(x.id)).toList();
+    // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
+    visible = await PinnedStore.apply(visible, (s) => s.id);
     if (mounted) setState(() => songs = visible);
     // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
@@ -454,6 +459,10 @@ class _LibraryPageState extends State<LibraryPage> {
             onPressed: _load,
           ),
         ],
+      ),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
       ),
       body: songs == null
           ? const Center(child: CircularProgressIndicator())

@@ -2,6 +2,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'audio_handler.dart';
+import 'player_bar.dart' show PlayerBarHolder;
+import 'player_bottom_bar.dart';
 import 'playlist_store.dart';
 import 'subsonic.dart';
 import 'toast.dart';
@@ -248,6 +250,10 @@ class _PlaylistListPageState extends State<PlaylistListPage> {
           IconButton(icon: const Icon(Icons.add), tooltip: '新建歌单', onPressed: _create),
         ],
       ),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
+      ),
       body: pls == null
           ? const Center(child: CircularProgressIndicator())
           : pls!.isEmpty
@@ -375,6 +381,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
             },
           ),
         ],
+      ),
+      bottomNavigationBar: PlayerBottomBar(
+        onOpenPlayer: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
       ),
       body: p == null
           ? const Center(child: CircularProgressIndicator())
