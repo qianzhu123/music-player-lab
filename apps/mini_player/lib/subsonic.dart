@@ -141,6 +141,9 @@ class Subsonic {
       } catch (_) {}
       return songs;
     } catch (_) {
+      // 在线标志下网络仍不通（离线/换了网络）：置回离线，
+      // 后续请求直接走缓存不再等超时（v2.9.18 曲库离线打不开的根因）
+      online = false;
       return _cachedSongs();
     }
   }

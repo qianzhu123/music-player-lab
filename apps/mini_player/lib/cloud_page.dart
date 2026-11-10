@@ -16,6 +16,18 @@ import 'toast.dart';
 /// 目的只有一个——把喜欢的歌「加入本地曲库」（搜索下载入库）。
 /// 免费曲服务端能解出试听 URL，app 内直接点播试听；VIP 曲标记「需 VIP」。
 
+/// 安全解码 SP 缓存列表：形状不对静默丢弃（坏缓存不能挂住页面）。
+/// 顶层函数：歌单页/曲目页两个 State 共用。
+List<Map<String, dynamic>>? _decodeList(String? raw) {
+  if (raw == null) return null;
+  try {
+    final arr = jsonDecode(raw) as List;
+    return arr.whereType<Map<String, dynamic>>().toList();
+  } catch (_) {
+    return null;
+  }
+}
+
 class CloudPlaylistsPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler; // 传给曲目页做试听
@@ -49,32 +61,64 @@ class _CloudPlaylistsPageState extends State<CloudPlaylistsPage> {
   String get _cacheKey => 'cloud_playlists_cache_${widget.platform}';
 
   /// 先读缓存立即显示（离线也能进），在线则刷新覆盖。
+  /// 离线（client.online=false）绝不发网络请求——连接挂死会拖 20 秒超时。
   Future<void> _load() async {
     // ① 缓存优先：有就先显示（下拉刷新/在线拉取成功后再覆盖）
     if (playlists == null) {
-      try {
-        final sp = await SharedPreferences.getInstance();
-        final raw = sp.getString(_cacheKey);
-        if (raw != null && mounted) {
-          setState(() =>
-              playlists = (jsonDecode(raw) as List).cast<Map<String, dynamic>>());
-        }
-      } catch (_) {}
+      final sp = await SharedPreferences.getInstance();
+      final cached = _decodeList(sp.getString(_cacheKey));
+      if (cached != null && mounted) setState(() => playlists = cached);
     }
-    // ② 在线拉取（离线/失败时保留缓存内容）
+    // ② 离线：到此为止（缓存有就显示，没有就空列表提示）
+    if (!widget.client.online) {
+      if (mounted && playlists == null) {
+        setState(() => playlists = []);
+        showAppToast(context, '离线且无缓存，连接后刷新');
+      }
+      return;
+    }
+    // ③ 在线拉取（失败时保留缓存内容）
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_playlists?platform=${widget.platform}'))
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 8));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
       final list = (j['playlists'] ?? []).cast<Map<String, dynamic>>();
       if (mounted) setState(() => playlists = list);
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_cacheKey, jsonEncode(list));
+      // ④ 后台预热：把每个歌单的曲目也拉一遍写进缓存，
+      //    否则离线时只有在线打开过的歌单有缓存可读
+      _warmTrackCaches(sp, list);
     } catch (e) {
       if (mounted && playlists == null) {
         setState(() => playlists = []);
         showAppToast(context, '拉取歌单失败：$e');
+      }
+    }
+  }
+
+  /// 后台逐个预热歌单曲目缓存（fire-and-forget，不阻塞 UI、不弹错误）。
+  Future<void> _warmTrackCaches(
+      SharedPreferences sp, List<Map<String, dynamic>> list) async {
+    final base = serverBase(widget.client.server);
+    for (final p in list) {
+      final pid = '${p['id'] ?? ''}';
+      final dirid = '${p['dirid'] ?? '0'}';
+      if (pid.isEmpty) continue;
+      final key = 'cloud_tracks_cache_${widget.platform}_${pid}_$dirid';
+      if (sp.getString(key) != null) continue; // 已有缓存，跳过
+      try {
+        final r = await http.get(Uri.parse('$base/cloud_tracks'
+                '?platform=${widget.platform}'
+                '&pid=${Uri.encodeComponent(pid)}'
+                '&dirid=${Uri.encodeComponent(dirid)}'))
+            .timeout(const Duration(seconds: 8));
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        final tracks = (j['tracks'] ?? []).cast<Map<String, dynamic>>();
+        await sp.setString(key, jsonEncode(tracks));
+      } catch (_) {
+        // 预热失败不致命：下次在线打开歌单页会再试
       }
     }
   }
@@ -351,20 +395,23 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     final cacheKey =
         'cloud_tracks_cache_${widget.platform}_${widget.pid}_${widget.dirid}';
     if (tracks == null) {
-      try {
-        final sp = await SharedPreferences.getInstance();
-        final raw = sp.getString(cacheKey);
-        if (raw != null && mounted) {
-          setState(() =>
-              tracks = (jsonDecode(raw) as List).cast<Map<String, dynamic>>());
-        }
-      } catch (_) {}
+      final sp = await SharedPreferences.getInstance();
+      final cached = _decodeList(sp.getString(cacheKey));
+      if (cached != null && mounted) setState(() => tracks = cached);
     }
-    // ② 在线拉取（离线/失败时保留缓存内容）
+    // ② 离线：到此为止（缓存有就显示，没有就空列表提示）
+    if (!widget.client.online) {
+      if (mounted && tracks == null) {
+        setState(() => tracks = []);
+        showAppToast(context, '离线且无缓存，连接后重进查看');
+      }
+      return;
+    }
+    // ③ 在线拉取（失败时保留缓存内容）
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_tracks?platform=${widget.platform}&pid=${Uri.encodeComponent(widget.pid)}&dirid=${Uri.encodeComponent(widget.dirid)}'))
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 8));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
       final list = (j['tracks'] ?? []).cast<Map<String, dynamic>>();
       if (mounted) setState(() => tracks = list);
