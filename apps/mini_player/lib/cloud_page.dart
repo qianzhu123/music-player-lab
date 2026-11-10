@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart' show AudioHandler;
 import 'home_page.dart' show SongTile;
@@ -44,15 +45,34 @@ class _CloudPlaylistsPageState extends State<CloudPlaylistsPage> {
     _load();
   }
 
+  /// 歌单列表本地缓存 key（离线秒开，v2.9.17）。
+  String get _cacheKey => 'cloud_playlists_cache_${widget.platform}';
+
+  /// 先读缓存立即显示（离线也能进），在线则刷新覆盖。
   Future<void> _load() async {
+    // ① 缓存优先：有就先显示（下拉刷新/在线拉取成功后再覆盖）
+    if (playlists == null) {
+      try {
+        final sp = await SharedPreferences.getInstance();
+        final raw = sp.getString(_cacheKey);
+        if (raw != null && mounted) {
+          setState(() =>
+              playlists = (jsonDecode(raw) as List).cast<Map<String, dynamic>>());
+        }
+      } catch (_) {}
+    }
+    // ② 在线拉取（离线/失败时保留缓存内容）
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_playlists?platform=${widget.platform}'))
           .timeout(const Duration(seconds: 15));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
-      if (mounted) setState(() => playlists = j['playlists'] ?? []);
+      final list = (j['playlists'] ?? []).cast<Map<String, dynamic>>();
+      if (mounted) setState(() => playlists = list);
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_cacheKey, jsonEncode(list));
     } catch (e) {
-      if (mounted) {
+      if (mounted && playlists == null) {
         setState(() => playlists = []);
         showAppToast(context, '拉取歌单失败：$e');
       }
@@ -327,14 +347,31 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   }
 
   Future<void> _load() async {
+    // ① 缓存优先：有就先显示（离线秒开，v2.9.17）
+    final cacheKey =
+        'cloud_tracks_cache_${widget.platform}_${widget.pid}_${widget.dirid}';
+    if (tracks == null) {
+      try {
+        final sp = await SharedPreferences.getInstance();
+        final raw = sp.getString(cacheKey);
+        if (raw != null && mounted) {
+          setState(() =>
+              tracks = (jsonDecode(raw) as List).cast<Map<String, dynamic>>());
+        }
+      } catch (_) {}
+    }
+    // ② 在线拉取（离线/失败时保留缓存内容）
     try {
       final r = await http.get(Uri.parse(
               '${serverBase(widget.client.server)}/cloud_tracks?platform=${widget.platform}&pid=${Uri.encodeComponent(widget.pid)}&dirid=${Uri.encodeComponent(widget.dirid)}'))
           .timeout(const Duration(seconds: 20));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
-      if (mounted) setState(() => tracks = j['tracks'] ?? []);
+      final list = (j['tracks'] ?? []).cast<Map<String, dynamic>>();
+      if (mounted) setState(() => tracks = list);
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(cacheKey, jsonEncode(list));
     } catch (e) {
-      if (mounted) {
+      if (mounted && tracks == null) {
         setState(() => tracks = []);
         showAppToast(context, '拉取曲目失败：$e');
       }

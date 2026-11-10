@@ -1,102 +1,256 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
-/// 缓存管理页：本地离线曲库占用、全量下载、清空。
-/// 从「我的」页进入。
+/// 缓存管理页（v2.9.17 重构）：
+/// - 聚合列表 = 本地曲库 + 网易云/QQ 音乐全部歌单曲目（**只缓存，绝不入曲库**）
+/// - 已缓存的不再展示；列表只列未缓存的
+/// - 支持单个缓存与「缓存全部未缓存」批量
+/// - 曲库/云歌单绑定状态通过平台歌单接口拿；未绑定的平台跳过
 class CachePage extends StatefulWidget {
   final Subsonic client;
-  final List<Song> songs; // 全量曲库（下载用）
+  final List<Song> songs; // 本地曲库全量（下载用）
   const CachePage({super.key, required this.client, required this.songs});
 
   @override
   State<CachePage> createState() => _CachePageState();
 }
 
+class _PendingSong {
+  final String id; // 缓存用 id（Navidrome id 或 cloud_<platform>_<sid>）
+  final String title;
+  final String artist;
+  final String platform; // local | netease | qq
+  final bool inLibrary; // 本地曲库已有（用 Navidrome 流缓存）
+  _PendingSong(
+      {required this.id,
+      required this.title,
+      required this.artist,
+      required this.platform,
+      required this.inLibrary});
+}
+
 class _CachePageState extends State<CachePage> {
-  bool busy = false;
-  int done = 0, total = 0, failed = 0;
+  bool loading = true;
+  List<_PendingSong> pending = []; // 未缓存的
+  int cachedCount = 0; // 已缓存数（展示用，不再列出）
+  Set<String> busy = {}; // 正在下载
+  bool busyAll = false;
+  int done = 0, total = 0;
   String curTitle = '';
+
+  String get _base => serverBase(widget.client.server);
 
   @override
   void initState() {
     super.initState();
-    _refresh();
+    _aggregate();
   }
 
-  Future<void> _refresh() async {
-    await OfflineStore.enforceLimit(); // 顺手执行一次上限淘汰
-    if (mounted) setState(() {});
-  }
+  /// 聚合：本地曲库（已缓存的跳过）+ 两平台全部歌单曲目（已缓存跳过）。
+  Future<void> _aggregate() async {
+    setState(() => loading = true);
+    final cached = await OfflineStore.cachedIds();
+    final out = <_PendingSong>[];
+    int cachedN = 0;
 
-  Future<void> _downloadAll() async {
+    // ① 本地曲库
+    for (final s in widget.songs) {
+      if (cached.contains(s.id)) {
+        cachedN++;
+      } else {
+        out.add(_PendingSong(
+            id: s.id,
+            title: s.title,
+            artist: s.artist,
+            platform: 'local',
+            inLibrary: true));
+      }
+    }
+
+    // ② 云平台歌单（未绑定/失败静默跳过；有页面缓存则用缓存）
+    final sp = await SharedPreferences.getInstance();
+    for (final platform in ['netease', 'qq']) {
+      List<dynamic>? pls;
+      try {
+        final r = await http
+            .get(Uri.parse('$_base/cloud_playlists?platform=$platform'))
+            .timeout(const Duration(seconds: 10));
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        pls = (j['playlists'] ?? []).cast<Map<String, dynamic>>();
+        await sp.setString('cloud_playlists_cache_$platform', jsonEncode(pls));
+      } catch (_) {
+        final raw = sp.getString('cloud_playlists_cache_$platform');
+        if (raw != null) {
+          try {
+            pls = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+          } catch (_) {}
+        }
+      }
+      for (final p in pls ?? []) {
+        final pid = '${p['id']}';
+        final dirid = '${p['dirid'] ?? '0'}';
+        List<dynamic>? tracks;
+        try {
+          final r = await http.get(Uri.parse('$_base/cloud_tracks'
+                  '?platform=$platform&pid=${Uri.encodeComponent(pid)}&dirid=${Uri.encodeComponent(dirid)}'))
+              .timeout(const Duration(seconds: 15));
+          final j = jsonDecode(r.body) as Map<String, dynamic>;
+          tracks = (j['tracks'] ?? []).cast<Map<String, dynamic>>();
+          await sp.setString(
+              'cloud_tracks_cache_${platform}_${pid}_$dirid', jsonEncode(tracks));
+        } catch (_) {
+          final raw = sp.getString('cloud_tracks_cache_${platform}_${pid}_$dirid');
+          if (raw != null) {
+            try {
+              tracks =
+                  (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+            } catch (_) {}
+          }
+        }
+        for (final t in tracks ?? []) {
+          final cid = 'cloud_${platform}_${t['id']}';
+          // 本地曲库已有的云曲走 Navidrome id（在 ① 里已处理），这里只补未入库的
+          if (cached.contains(cid)) {
+            cachedN++;
+          } else {
+            out.add(_PendingSong(
+                id: cid,
+                title: '${t['title']}',
+                artist: '${t['artist']}',
+                platform: platform,
+                inLibrary: false));
+          }
+        }
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
-      busy = true;
-      failed = 0;
+      pending = out;
+      cachedCount = cachedN;
+      loading = false;
     });
-    // 确认弹窗：全量下载占空间
+  }
+
+  /// 解析云曲直链（本地曲直接用 Navidrome streamUrl）。
+  Future<String?> _resolveUrl(_PendingSong s) async {
+    if (s.inLibrary) {
+      final hit = widget.songs.where((x) => x.id == s.id).firstOrNull;
+      return hit?.streamUrl;
+    }
+    final parts = s.id.split('_');
+    if (parts.length < 3) return null;
+    final platform = parts[1];
+    final sid = parts.sublist(2).join('_');
+    try {
+      final r = await http.get(Uri.parse(
+              '$_base/cloud_preview?platform=$platform&sid=${Uri.encodeComponent(sid)}'))
+          .timeout(const Duration(seconds: 15));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      final url = j['url'] as String?;
+      return (url != null && url.isNotEmpty) ? url : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 缓存单曲。返回是否成功。
+  Future<bool> _cacheOne(_PendingSong s) async {
+    if (busy.contains(s.id)) return false;
+    setState(() => busy.add(s.id));
+    try {
+      final url = await _resolveUrl(s);
+      if (url == null || url.isEmpty) {
+        if (mounted) setState(() => busy.remove(s.id));
+        return false;
+      }
+      final song = Song(
+          id: s.id, title: s.title, artist: s.artist, album: '', streamUrl: url);
+      final failed = await OfflineStore.downloadAll([song], (_, __, ___) {});
+      if (!mounted) return false;
+      setState(() {
+        busy.remove(s.id);
+        if (failed == 0) {
+          pending.remove(s);
+          cachedCount++;
+        }
+      });
+      return failed == 0;
+    } catch (_) {
+      if (mounted) setState(() => busy.remove(s.id));
+      return false;
+    }
+  }
+
+  /// 批量缓存全部未缓存（串行，VIP 解不出的计入失败）。
+  Future<void> _cacheAll() async {
+    if (busyAll || pending.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('缓存全部歌曲到手机？'),
-        content: Text('共 ${widget.songs.length} 首，约占 '
-            '${OfflineStore.fmtBytes(widget.songs.length * 8 * 1024 * 1024)}。'
-            '下载到应用文件目录，清理系统缓存不影响，卸载 App 才会删除。'),
+        title: const Text('缓存全部未缓存歌曲？'),
+        content: Text('共 ${pending.length} 首未缓存（含网易云/QQ 歌单），'
+            '只缓存到手机，不会加入本地曲库。VIP 解不出音源的会跳过。'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => Navigator.pop(ctx, false),
               child: const Text('取消')),
           FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('开始下载')),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('开始缓存')),
         ],
       ),
     );
-    if (ok != true) {
-      if (mounted) setState(() => busy = false);
-      return;
-    }
-    failed = await OfflineStore.downloadAll(widget.songs, (d, t, title) {
+    if (ok != true || !mounted) return;
+    setState(() {
+      busyAll = true;
+      done = 0;
+      total = pending.length;
+    });
+    int failed = 0;
+    final queue = [...pending];
+    for (final s in queue) {
+      if (!mounted) return;
+      final success = await _cacheOneQuiet(s);
+      if (!success) failed++;
       if (mounted) {
         setState(() {
-          done = d;
-          total = t;
-          curTitle = title;
+          done++;
+          curTitle = s.title;
         });
       }
-    });
-    if (mounted) {
-      setState(() => busy = false);
-      showAppToast(context, failed == 0
-          ? '全部歌曲已缓存到手机'
-          : '完成，$failed 首下载失败（可稍后重试）');
     }
+    if (!mounted) return;
+    setState(() => busyAll = false);
+    showAppToast(context, failed == 0 ? '全部缓存完成' : '完成，$failed 首未能缓存（VIP/网络）');
   }
 
-  Future<void> _clearAll() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('清空本地缓存？'),
-        content: const Text('删除手机上已下载的全部歌曲文件，离线播放将不可用（联网可重新缓存）。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('清空', style: TextStyle(color: Colors.redAccent))),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await OfflineStore.clearAll();
-      if (mounted) {
-        showAppToast(context, '已清空');
+  /// 静默版单曲缓存（批量用：不逐首弹提示）。
+  Future<bool> _cacheOneQuiet(_PendingSong s) async {
+    try {
+      final url = await _resolveUrl(s);
+      if (url == null || url.isEmpty) return false;
+      final song = Song(
+          id: s.id, title: s.title, artist: s.artist, album: '', streamUrl: url);
+      final failed = await OfflineStore.downloadAll([song], (_, __, ___) {});
+      if (failed == 0 && mounted) {
+        setState(() {
+          pending.remove(s);
+          cachedCount++;
+        });
       }
+      return failed == 0;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -108,63 +262,96 @@ class _CachePageState extends State<CachePage> {
         onOpenPlayer: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
       ),
-      body: FutureBuilder<int>(
-        future: OfflineStore.totalBytes(),
-        builder: (context, snap) {
-          final bytes = snap.data ?? 0;
-          return ListView(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.download_for_offline,
-                    color: Color(0xFF7C4DFF)),
-                title: const Text('缓存全部歌曲到手机'),
-                subtitle: const Text('整库下载，之后完全离线可播（清系统缓存不影响）',
-                    style: TextStyle(fontSize: 12)),
-                trailing: busy
-                    ? const SizedBox(
-                        width: 20, height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.chevron_right),
-                onTap: busy ? null : _downloadAll,
-              ),
-              if (busy)
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                // 汇总 + 缓存全部
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  child: Row(
                     children: [
-                      LinearProgressIndicator(
-                          value: total > 0 ? done / total : null),
-                      const SizedBox(height: 6),
-                      Text('$done / $total · $curTitle',
-                          style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                      Text('未缓存 ${pending.length} 首 · 已缓存 $cachedCount 首',
+                          style:
+                              const TextStyle(fontSize: 12, color: Colors.grey)),
+                      const Spacer(),
+                      Text('只缓存到手机，不入曲库',
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.grey.shade500)),
                     ],
                   ),
                 ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.storage),
-                title: Text('已占用 ${OfflineStore.fmtBytes(bytes)}'),
-                subtitle: const Text('超出上限自动按最久未播淘汰',
-                    style: TextStyle(fontSize: 12)),
-                trailing: TextButton(
-                  onPressed: _clearAll,
-                  child: const Text('清空',
-                      style: TextStyle(color: Colors.redAccent)),
+                ListTile(
+                  leading: const Icon(Icons.download_for_offline,
+                      color: Color(0xFF7C4DFF)),
+                  title: Text(busyAll
+                      ? '缓存中 $done/$total · $curTitle'
+                      : '缓存全部未缓存（本地曲库+网易云+QQ）'),
+                  subtitle: const Text('串行下载，VIP 解不出的自动跳过',
+                      style: TextStyle(fontSize: 12)),
+                  trailing: busyAll
+                      ? const SizedBox(
+                          width: 20, height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.chevron_right),
+                  onTap: busyAll ? null : _cacheAll,
                 ),
-              ),
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  '说明：缓存保存在应用文件目录，系统「清理缓存」和手机管家一键清理'
-                  '都不会删除；仅卸载 App 会丢失。离线播放优先使用本地文件。',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                if (busyAll)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: LinearProgressIndicator(
+                        value: total > 0 ? done / total : null),
+                  ),
+                const Divider(height: 1),
+                // 未缓存列表
+                Expanded(
+                  child: pending.isEmpty
+                      ? Center(
+                          child: Text('全部已缓存（$cachedCount 首）',
+                              style: const TextStyle(color: Colors.grey)))
+                      : ListView.builder(
+                          itemCount: pending.length,
+                          itemBuilder: (context, i) {
+                            final s = pending[i];
+                            final platformLabel = switch (s.platform) {
+                              'netease' => '网易云',
+                              'qq' => 'QQ',
+                              _ => '曲库',
+                            };
+                            return ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.music_note, size: 30),
+                              title: Text(s.title,
+                                  maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text('$platformLabel · ${s.artist}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade500)),
+                              trailing: busy.contains(s.id)
+                                  ? const SizedBox(
+                                      width: 18, height: 18,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2))
+                                  : IconButton(
+                                      icon: const Icon(Icons.download,
+                                          size: 22),
+                                      tooltip: '缓存到手机',
+                                      onPressed: () async {
+                                        final ok = await _cacheOne(s);
+                                        if (mounted && !ok) {
+                                          showAppToast(
+                                              context, '「${s.title}」缓存失败（VIP 解不出音源）');
+                                        }
+                                      },
+                                    ),
+                            );
+                          },
+                        ),
                 ),
-              ),
-            ],
-          );
-        },
-      ),
+              ],
+            ),
     );
   }
 }
