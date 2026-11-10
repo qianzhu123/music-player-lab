@@ -24,6 +24,8 @@ class HomePage extends StatefulWidget {
   final bool connected;
   final bool connecting;
   final VoidCallback onConnect;
+  /// 已连接时按连接按钮 = 断开（v2.9.18：一键切换在线/离线）
+  final VoidCallback? onDisconnect;
   const HomePage({
     super.key,
     required this.client,
@@ -31,6 +33,7 @@ class HomePage extends StatefulWidget {
     required this.connected,
     required this.connecting,
     required this.onConnect,
+    this.onDisconnect,
   });
 
   @override
@@ -88,18 +91,25 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         actions: [
-          // 连接按钮：未连接时才显示，放在搜索下载按钮左侧
-          if (!widget.connected)
-            IconButton(
-              icon: widget.connecting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.cloud_off),
-              tooltip: widget.connecting ? '连接中…' : '连接电脑曲库',
-              onPressed: widget.connecting ? null : widget.onConnect,
-            ),
+          // 连接/断开一体按钮（v2.9.18）：离线=连接电脑曲库；在线=断开走纯本地
+          IconButton(
+            icon: widget.connecting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(widget.connected
+                    ? Icons.cloud_done_outlined
+                    : Icons.cloud_off),
+            tooltip: widget.connecting
+                ? '连接中…'
+                : (widget.connected ? '断开连接（用本地缓存）' : '连接电脑曲库'),
+            onPressed: widget.connecting
+                ? null
+                : (widget.connected
+                    ? (widget.onDisconnect ?? () {})
+                    : widget.onConnect),
+          ),
           IconButton(
             icon: const Icon(Icons.cloud_download_outlined),
             tooltip: '搜索下载新歌',
@@ -271,11 +281,10 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void didUpdateWidget(covariant LibraryPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_wasConnected && widget.connected) {
+    if (_wasConnected != widget.connected) {
+      // 连接↔断开切换都重载：上线拿服务端顺序；断开走纯本地缓存秒开
       _wasConnected = widget.connected;
       _load();
-    } else {
-      _wasConnected = widget.connected;
     }
   }
 
@@ -363,12 +372,6 @@ class _LibraryPageState extends State<LibraryPage> {
       }
       return;
     }
-    // starred 离线拿不到：空集即可（收藏红心只是状态展示）
-    try {
-      starredIds = await widget.client.starredIds();
-    } catch (_) {
-      starredIds = {};
-    }
     // 隐藏回收站里的歌。排序不再本地覆盖：allSongs 已按服务端顺序
     // （电脑管理页拖动的顺序）排好，本地顺序表彻底退役，两端一致。
     final hidden = await ListStore.hiddenIds();
@@ -376,6 +379,14 @@ class _LibraryPageState extends State<LibraryPage> {
     // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
     visible = await PinnedStore.apply(visible, (s) => s.id);
     if (mounted) setState(() => songs = visible);
+    // starred 离线拿不到：**先显示列表再补收藏状态**（v2.9.18：
+    // 之前在 setState 之前 await，离线时它挂 6 秒超时拖住整个列表）
+    try {
+      starredIds = await widget.client.starredIds();
+      if (mounted) setState(() {});
+    } catch (_) {
+      starredIds = {};
+    }
     // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
   }

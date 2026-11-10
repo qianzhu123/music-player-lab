@@ -134,6 +134,15 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     }
   }
 
+  /// 手动断开（v2.9.18）：连接按钮在线时按一下=断开，离线时按一下=连接。
+  /// 断开后所有页面走纯本地缓存（不再发任何网络请求，不再等超时）。
+  void _disconnect() {
+    final c = client;
+    if (c == null) return;
+    setState(() => c.online = false);
+    showAppToast(context, '已断开，使用本地缓存');
+  }
+
   Future<void> _checkUpdateIfDue(String server) async {
     final now = DateTime.now();
     if (now.difference(_lastUpdateCheck) < const Duration(hours: 1)) return;
@@ -173,6 +182,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
                     connected: connected,
                     connecting: connecting,
                     onConnect: _connect,
+                    onDisconnect: _disconnect,
                   )
                 : MinePage(client: client!, handler: widget.handler),
           ),
