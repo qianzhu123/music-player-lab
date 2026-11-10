@@ -355,13 +355,16 @@ class _SpeedButton extends StatelessWidget {
                             '${v.toStringAsFixed(v == v.roundToDouble() ? 1 : 2)}x'),
                         selected: (cur - v).abs() < 0.001,
                         onSelected: (_) {
+                          // 预设点选：立即生效 + 关闭面板（v2.9.21 修复：
+                          // 之前点预设会带出下方输入框的错误提示且不关面板）
+                          Navigator.pop(sheetCtx);
                           handler.setSpeed(v);
                         },
                       ),
                   ],
                 ),
                 const SizedBox(height: 12),
-                const _CustomSpeedField(),
+                _CustomSpeedField(sheetCtx),
                 const SizedBox(height: 8),
               ],
             ),
@@ -372,9 +375,11 @@ class _SpeedButton extends StatelessWidget {
   }
 }
 
-/// 自定义倍速输入：任意 0.25–4.0 合法数字，越界/非法给行内错误提示。
+/// 自定义倍速输入：任意 0.25–4.0 合法数字，越界/非法给行内错误提示；
+/// 应用成功后关闭面板。
 class _CustomSpeedField extends StatefulWidget {
-  const _CustomSpeedField();
+  final BuildContext sheetCtx; // 应用成功后用它关面板
+  const _CustomSpeedField(this.sheetCtx);
 
   @override
   State<_CustomSpeedField> createState() => _CustomSpeedFieldState();
@@ -398,7 +403,7 @@ class _CustomSpeedFieldState extends State<_CustomSpeedField> {
       return;
     }
     playerHandlerRef!.setSpeed(v);
-    setState(() => _err = null);
+    Navigator.pop(widget.sheetCtx); // 应用成功 → 关面板
   }
 
   @override
