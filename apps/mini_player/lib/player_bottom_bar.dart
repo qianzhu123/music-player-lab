@@ -27,7 +27,7 @@ class PlayerBottomBar extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             // 可拖进度条（拖动预览，松手 seek）
-            const _DraggableProgressBar(),
+            const DraggableProgressBar(),
             Container(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: ListTile(
@@ -81,14 +81,15 @@ class PlayerBottomBar extends StatelessWidget {
 
 /// 可拖进度条：细线样式（4px），拖动时变粗并显示位置气泡预览，
 /// 松手 seek；点击任意位置也跳转。拖动中用本地值，不随播放跳动。
-class _DraggableProgressBar extends StatefulWidget {
-  const _DraggableProgressBar();
+/// 公开导出（v2.9.20）：首页主 tab 底部进度条复用同款。
+class DraggableProgressBar extends StatefulWidget {
+  const DraggableProgressBar({super.key});
 
   @override
-  State<_DraggableProgressBar> createState() => _DraggableProgressBarState();
+  State<DraggableProgressBar> createState() => _DraggableProgressBarState();
 }
 
-class _DraggableProgressBarState extends State<_DraggableProgressBar> {
+class _DraggableProgressBarState extends State<DraggableProgressBar> {
   double? _dragFrac; // 拖动中的预览比例（null=非拖动，跟随播放）
 
   @override

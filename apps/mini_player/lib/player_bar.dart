@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'audio_handler.dart';
 import 'lyrics_view.dart';
 import 'pinned_store.dart';
+import 'player_bottom_bar.dart' show DraggableProgressBar;
 import 'playlist_page.dart';
 import 'queue_page.dart';
 import 'subsonic.dart';
@@ -102,6 +103,8 @@ class _PlayerFullState extends State<PlayerFull> {
                   tooltip: '播放队列',
                   onPressed: () => showQueueSheet(context),
                 ),
+                // 倍速（v2.9.20）：预设+任意自定义合法值（0.25–4.0）
+                const _SpeedButton(),
               ],
             ),
             const Spacer(),
@@ -295,6 +298,134 @@ class _ModeButton extends StatelessWidget {
   }
 }
 
+/// 倍速按钮（v2.9.20）：显示当前倍速文字（1.0x 灰色低亮），点开底部弹层：
+/// 预设 0.5/0.75/1.0/1.25/1.5/2.0/3.0 + 自定义输入（任意 0.25–4.0 合法值）。
+class _SpeedButton extends StatelessWidget {
+  const _SpeedButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final handler = playerHandlerRef!;
+    return ValueListenableBuilder<double>(
+      valueListenable: handler.speed,
+      builder: (context, v, _) => GestureDetector(
+        onTap: () => _showSpeedSheet(context),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            border: Border.all(
+                color: v == 1.0 ? Colors.grey.shade600 : const Color(0xFF7C4DFF)),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            '${v == v.roundToDouble() ? v.toStringAsFixed(1) : v}x',
+            style: TextStyle(
+              fontSize: 12,
+              color: v == 1.0 ? Colors.grey.shade500 : const Color(0xFF7C4DFF),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSpeedSheet(BuildContext context) {
+    final handler = playerHandlerRef!;
+    showModalBottomSheet(
+      context: context,
+      builder: (sheetCtx) => ValueListenableBuilder<double>(
+        valueListenable: handler.speed,
+        builder: (context, cur, _) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('播放倍速',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final v in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0])
+                      ChoiceChip(
+                        label: Text(
+                            '${v.toStringAsFixed(v == v.roundToDouble() ? 1 : 2)}x'),
+                        selected: (cur - v).abs() < 0.001,
+                        onSelected: (_) {
+                          handler.setSpeed(v);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const _CustomSpeedField(),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 自定义倍速输入：任意 0.25–4.0 合法数字，越界/非法给行内错误提示。
+class _CustomSpeedField extends StatefulWidget {
+  const _CustomSpeedField();
+
+  @override
+  State<_CustomSpeedField> createState() => _CustomSpeedFieldState();
+}
+
+class _CustomSpeedFieldState extends State<_CustomSpeedField> {
+  final _ctrl = TextEditingController();
+  String? _err;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _apply() {
+    final t = _ctrl.text.trim().replaceAll('x', '');
+    final v = double.tryParse(t);
+    if (v == null || v < 0.25 || v > 4.0) {
+      setState(() => _err = '请输入 0.25 – 4.0 之间的数字');
+      return;
+    }
+    playerHandlerRef!.setSpeed(v);
+    setState(() => _err = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _ctrl,
+            keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              hintText: '自定义倍速（0.25 – 4.0），如 1.3',
+              isDense: true,
+              errorText: _err,
+              border: const OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => _apply(),
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(onPressed: _apply, child: const Text('应用')),
+      ],
+    );
+  }
+}
+
 class _PlayButton extends StatelessWidget {
   const _PlayButton();
   @override
@@ -358,23 +489,13 @@ class PlayerProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final handler = playerHandlerRef!;
-    return StreamBuilder<asvc.MediaItem?>(
-      stream: handler.mediaItem,
-      builder: (context, mi) {
-        if (mi.data == null) return const SizedBox.shrink();
-        return StreamBuilder<Duration>(
-          stream: handler.player.positionStream,
-          builder: (context, pos) {
-            final dur = handler.player.duration ?? Duration.zero;
-            final cur = pos.data ?? Duration.zero;
-            final frac = dur.inMilliseconds > 0
-                ? (cur.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
-                : 0.0;
-            return LinearProgressIndicator(value: frac, minHeight: 3);
-          },
-        );
-      },
+    // v2.9.20：换可拖款（与子页面底部迷你条同款）——拖动预览松手 seek，
+    // 点击任意位置跳转；之前是纯展示 LinearProgressIndicator 不可拖
+    return const SizedBox(
+      height: 16,
+      child: Center(
+        child: DraggableProgressBar(),
+      ),
     );
   }
 }
