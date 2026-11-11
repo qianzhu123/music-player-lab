@@ -333,99 +333,110 @@ class _SpeedButton extends StatelessWidget {
     final handler = playerHandlerRef!;
     showModalBottomSheet(
       context: context,
-      builder: (sheetCtx) => ValueListenableBuilder<double>(
-        valueListenable: handler.speed,
-        builder: (context, cur, _) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('播放倍速',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final v in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0])
-                      ChoiceChip(
-                        label: Text(
-                            '${v.toStringAsFixed(v == v.roundToDouble() ? 1 : 2)}x'),
-                        selected: (cur - v).abs() < 0.001,
-                        onSelected: (_) {
-                          // 预设点选：立即生效 + 关闭面板（v2.9.21 修复：
-                          // 之前点预设会带出下方输入框的错误提示且不关面板）
-                          Navigator.pop(sheetCtx);
-                          handler.setSpeed(v);
-                        },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _CustomSpeedField(sheetCtx),
-                const SizedBox(height: 8),
-              ],
-            ),
-          ),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+          child: _SpeedSliderSheet(handler),
         ),
       ),
     );
   }
 }
 
-/// 自定义倍速输入：任意 0.25–4.0 合法数字，越界/非法给行内错误提示；
-/// 应用成功后关闭面板。
-class _CustomSpeedField extends StatefulWidget {
-  final BuildContext sheetCtx; // 应用成功后用它关面板
-  const _CustomSpeedField(this.sheetCtx);
+/// 倍速滑动面板（v2.9.22）：滑杆连续选 0.25–4.0 任意值（滑到即生效），
+/// 刻度点按快跳 0.5/1.0/1.5/2.0/3.0，右下角一键回 1.0x。
+/// 滑动中只预览不写 player，松手才 setSpeed（避免连续 setSpeed 卡顿）。
+class _SpeedSliderSheet extends StatefulWidget {
+  final AudioHandler handler;
+  const _SpeedSliderSheet(this.handler);
 
   @override
-  State<_CustomSpeedField> createState() => _CustomSpeedFieldState();
+  State<_SpeedSliderSheet> createState() => _SpeedSliderSheetState();
 }
 
-class _CustomSpeedFieldState extends State<_CustomSpeedField> {
-  final _ctrl = TextEditingController();
-  String? _err;
+class _SpeedSliderSheetState extends State<_SpeedSliderSheet> {
+  double? _dragging; // 滑动中的预览值（null=非滑动）
 
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
+  static const _min = 0.25, _max = 4.0;
+  static const _ticks = [0.5, 1.0, 1.5, 2.0, 3.0];
 
-  void _apply() {
-    final t = _ctrl.text.trim().replaceAll('x', '');
-    final v = double.tryParse(t);
-    if (v == null || v < 0.25 || v > 4.0) {
-      setState(() => _err = '请输入 0.25 – 4.0 之间的数字');
-      return;
-    }
-    playerHandlerRef!.setSpeed(v);
-    Navigator.pop(widget.sheetCtx); // 应用成功 → 关面板
+  String _fmt(double v) =>
+      v == v.roundToDouble() ? '${v.toStringAsFixed(0)}x' : '${v.toStringAsFixed(2)}x';
+
+  void _commit(double v) {
+    widget.handler.setSpeed(v.clamp(_min, _max));
   }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final cur = _dragging ?? widget.handler.speed.value;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: TextField(
-            controller: _ctrl,
-            keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              hintText: '自定义倍速（0.25 – 4.0），如 1.3',
-              isDense: true,
-              errorText: _err,
-              border: const OutlineInputBorder(),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('播放倍速',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            // 一键回原速
+            TextButton(
+              onPressed: () {
+                setState(() => _dragging = null);
+                _commit(1.0);
+              },
+              child: Text('回 1.0x',
+                  style: TextStyle(color: Theme.of(context).colorScheme.primary)),
             ),
-            onSubmitted: (_) => _apply(),
-          ),
+          ],
         ),
-        const SizedBox(width: 8),
-        FilledButton(onPressed: _apply, child: const Text('应用')),
+        // 大号当前值展示
+        Center(
+          child: Text(_fmt(cur),
+              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold)),
+        ),
+        Slider(
+          value: cur.clamp(_min, _max),
+          min: _min,
+          max: _max,
+          divisions: ((4.0 - 0.25) / 0.05).round(), // 0.05 步进：平滑又不会碎值
+          label: _fmt(cur),
+          onChanged: (v) => setState(() => _dragging = v),
+          onChangeEnd: (v) {
+            _commit(v);
+            setState(() => _dragging = null);
+          },
+        ),
+        // 两端范围提示 + 刻度快跳
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('0.25x', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            ...[
+              for (final t in _ticks)
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _dragging = t);
+                    _commit(t);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Text(_fmt(t),
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: (cur - t).abs() < 0.001
+                                ? Theme.of(context).colorScheme.primary
+                                : Colors.grey.shade600,
+                            fontWeight: (cur - t).abs() < 0.001
+                                ? FontWeight.bold
+                                : FontWeight.normal)),
+                  ),
+                ),
+            ],
+            Text('4.0x', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+          ],
+        ),
+        const SizedBox(height: 4),
       ],
     );
   }

@@ -7,6 +7,7 @@ import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHa
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
+import 'theme_store.dart';
 import 'toast.dart';
 import 'updater.dart';
 
@@ -18,26 +19,73 @@ Future<void> main() async {
   runApp(MiniPlayerApp(handler: handler));
 }
 
-class MiniPlayerApp extends StatelessWidget {
+class MiniPlayerApp extends StatefulWidget {
   final AudioHandler handler;
   const MiniPlayerApp({super.key, required this.handler});
 
   @override
+  State<MiniPlayerApp> createState() => _MiniPlayerAppState();
+}
+
+class _MiniPlayerAppState extends State<MiniPlayerApp> {
+  /// 全局主题模式（v2.9.22）：首页顶栏按钮一键循环切换，SP 持久化。
+  /// ThemeChanger 通过 InheritedWidget 下发，任何页面可改。
+  ThemeMode _themeMode = ThemeMode.system;
+
+  @override
+  void initState() {
+    super.initState();
+    ThemeStore.load().then((m) {
+      if (mounted) setState(() => _themeMode = m);
+    });
+  }
+
+  void _setThemeMode(ThemeMode m) {
+    setState(() => _themeMode = m);
+    ThemeStore.save(m);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Mini Player',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
-        useMaterial3: true,
+    return ThemeChanger(
+      mode: _themeMode,
+      onChange: _setThemeMode,
+      child: MaterialApp(
+        title: 'Mini Player',
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
+          useMaterial3: true,
+        ),
+        darkTheme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
+          useMaterial3: true,
+        ),
+        themeMode: _themeMode,
+        home: RootPage(handler: widget.handler),
       ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
-        useMaterial3: true,
-      ),
-      home: RootPage(handler: handler),
     );
   }
+}
+
+/// 主题模式下发（InheritedWidget）：页面读 ThemeChanger.of(context)
+/// 拿 mode/onChange，一键切换入口不用层层回调。
+class ThemeChanger extends InheritedWidget {
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode> onChange;
+  const ThemeChanger({
+    super.key,
+    required this.mode,
+    required this.onChange,
+    required super.child,
+  });
+
+  static ThemeChanger? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ThemeChanger>();
+
+  @override
+  bool updateShouldNotify(covariant ThemeChanger oldWidget) =>
+      oldWidget.mode != mode;
 }
 
 class RootPage extends StatefulWidget {
