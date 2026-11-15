@@ -232,6 +232,67 @@ def _job_key(provider: str, song_id: str) -> str:
     return f"{provider}:{song_id}"
 
 
+# ---- 搜索结果正版评分（盗版/翻唱/伴奏沉底用） -------------------------------
+# 背景：kuwo/eapi 源对热门歌手（周杰伦等）前几名常是翻唱/DJ版/伴奏，
+# 用户下载到的是盗版。评分三因子：①标题精确匹配（原曲几乎总是精确同名）
+# ②歌手名出现在结果里（cover 通常换歌手）③热度（netease/eapi pop 0-100，
+# migu 播放数）——原曲热度碾压翻唱。坏标记（翻唱/伴奏/DJ/串烧）一票重罚。
+
+_BAD_MARKS = ("翻唱", "翻自", "cover", "伴奏", "instrumental", "karaoke",
+              "ktv", "纯音乐", "dj版", "dj ", "remix", "串烧", "medley",
+              "live", "现场", "无人声", "八音盒", "钢琴版", "铃声", "抖音",
+              "原唱", "女声版", "男声版", "弦乐版", "吉他", "弹唱", "片段",
+              "版)", "完整版", "激情", "吃力", "小巨蛋", "演唱会", "前奏")
+
+
+def _norm_txt(s: str) -> str:
+    return re.sub(r"[\s（）()【】\[\]''\"\"·]+", "", (s or "").lower())
+
+
+def _quality_score(kw: str, r: dict) -> float:
+    """0-1000：越高越可能是正版原曲。kw 形如「晴天 周杰伦」。"""
+    raw_title = r.get("title") or ""
+    title = _norm_txt(raw_title)
+    artist = _norm_txt(r.get("artist") or "")
+    # kw 拆出标题/歌手：**先按空格拆再归一化**（_norm_txt 会吃掉空格，
+    # 先归一化会把「晴天 周杰伦」连成一个词导致拆分全废）
+    words = [w for w in kw.split() if w]
+    want_artist = _norm_txt(words[-1]) if len(words) >= 2 else ""
+    want_title = _norm_txt("".join(words[:-1])) if want_artist else _norm_txt(kw)
+    score = 0.0
+    hot = r.get("hot")
+    # ① 热度（netease/eapi=0-100；migu=播放数压到 0-100）
+    if hot is not None:
+        h = float(hot)
+        score += (min(h, 100.0) if h <= 100 else min(100.0, 20 + h / 1e7 * 80)) * 4  # 0-400
+    # ② 标题精确度：清理括号后缀（如「晴天 (原唱 周杰伦)」→「晴天」）后
+    #    与期望标题全等是正版的最强信号
+    title_clean = re.sub(r"（[^）]*）|\([^)]*\)", "", raw_title).strip()
+    title_clean_n = _norm_txt(title_clean)
+    if want_title and title_clean_n == want_title:
+        score += 350
+    elif want_title and want_title in title:
+        score += 150
+    else:
+        score -= 300  # 标题完全不沾边（搜七里香返回宁夏这类）——基本是噪声
+    # ③ 歌手匹配：期望歌手全词出现在 artist 里（cover 通常换人）；
+    #    标题全等 + 歌手命中是正版原曲的定式，组合再加成（压过满热度翻唱）
+    if want_artist and want_artist in artist:
+        score += 250
+        if want_title and title_clean_n == want_title:
+            score += 150
+    # ④ 坏标记重罚（标题/歌手/专辑任一命中都算）
+    blob = title + artist + _norm_txt(r.get("album") or "")
+    for m in _BAD_MARKS:
+        if m.strip() and m.strip() in blob:
+            score -= 400
+            break
+    # ⑤ fee=1（netease VIP 真原曲）加一点：能下最好，不能下也比翻唱强（用户可见 VIP 标）
+    if r.get("fee") == 1:
+        score += 50
+    return score
+
+
 # ---- 云账号歌单（网易云 + QQ 音乐）------------------------------------------
 # 目的：拉取用户在网易云/QQ 音乐上的歌单和收藏，供 app 浏览、试听、一键加入本地曲库。
 # 凭据存电脑侧：网易云 = tools/.env 的 NETEASE_COOKIE；QQ = temp/qq_music_cred.json。
@@ -508,19 +569,81 @@ def qq_playlist_tracks(pid: str, dirid: str = "0") -> list[dict]:
     return out
 
 
+def _download_via(provider: str, pick: dict, key: str, prog_name: str):
+    """单源下载 + 失败换源重试：listen 解不出直链/下载失败时，
+    按原 pick 的标题+歌手重新评分搜索其他源，逐个试到成功。
+    返回 dest 或 None（全部源失败）。"""
+    def _prog(done: int, total):
+        with _lock:
+            if key in _jobs:
+                _jobs[key]["dl"] = done
+                _jobs[key]["total"] = total
+
+    tried = set()
+    order = [provider] + [s for s in ("kuwo", "eapi", "migu", "netease", "gdstudio")
+                          if s != provider]
+    for src in order:
+        if src in tried:
+            continue
+        tried.add(src)
+        try_pick = pick if src == provider else None
+        if try_pick is None:
+            # 换源：重新搜同名曲，按评分挑最像的
+            kw = f"{pick.get('title', '')} {pick.get('artist', '')}".strip()
+            try:
+                results = ingest.PROVIDERS[src]["search"](kw, 20)
+            except Exception:
+                continue
+            if not results:
+                continue
+            want_t = _norm_txt(pick.get("title") or "")
+            want_a = _norm_txt(pick.get("artist") or "")
+            try_pick = None
+            for r in sorted(results, key=lambda r: _quality_score(kw, r), reverse=True):
+                t = re.sub(r"（[^）]*）|\([^)]*\)", "", r.get("title") or "").strip()
+                if _norm_txt(t) != want_t:
+                    continue
+                # 括号剥掉后同名 ≠ 可以下：KTV版伴奏/原唱标记都藏在括号里，
+                # 候选须整体过坏标记检查（否则会下到「晴天 (KTV版伴奏)」）
+                blob = _norm_txt((r.get("title") or "") + (r.get("artist") or ""))
+                if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
+                    continue
+                # 歌手也要对得上（cover 换人时不收）
+                if want_a and want_a not in _norm_txt(r.get("artist") or ""):
+                    continue
+                try_pick = r
+                break
+            if try_pick is None:
+                continue
+        try:
+            dest = ingest.download_one(try_pick, ingest.PROVIDERS[src], LIB,
+                                       on_progress=_prog)
+            if dest:
+                print(f"[job {key}] saved via {src}: {dest.name}")
+                return dest
+        except Exception as e:
+            print(f"[job {key}] {src} failed: {e}")
+    return None
+
+
 def _run_download(provider: str, pick: dict):
     key = _job_key(provider, pick["id"])
+    prog_name = f"{pick['title']} - {pick['artist']}"
     try:
         with _lock:
-            _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
-        dest = ingest.download_one(pick, ingest.PROVIDERS[provider], LIB)
+            _jobs[key] = {"name": prog_name, "state": "downloading"}
+        dest = _download_via(provider, pick, key, prog_name)
         with _lock:
             _jobs[key]["state"] = "done" if dest else "failed"
+            _jobs[key].pop("dl", None)
+            _jobs[key].pop("total", None)
             _job_done_at[key] = time.time()
     except Exception as e:
         print(f"[job {key}] error: {e}")
         with _lock:
             _jobs[key]["state"] = "failed"
+            _jobs[key].pop("dl", None)
+            _jobs[key].pop("total", None)
             _job_done_at[key] = time.time()
 
 
@@ -533,6 +656,74 @@ def _gc_jobs():
         for k in stale:
             _jobs.pop(k, None)
             _job_done_at.pop(k, None)
+
+
+def _resolve_any(platform: str, sid: str, title: str = "", artist: str = "") -> str | None:
+    """播放/缓存取链统一入口，三级兜底：
+    ① netease：MUSIC_U cookie 通道（VIP 生效期内能解 fee=1）
+    ② eapi：免 cookie 320k（免费曲/部分灰曲能解）
+    ③ kuwo：按「标题 歌手」关键词搜同名曲拿直链（最后兜底，几乎必有音源）
+    返回直链或 None。"""
+    if platform == "netease" and sid:
+        for fn in (lambda: netease_url(sid, 320000, _netease_cookie())[0],
+                   lambda: __import__("provider_eapi").eapi_url(sid, 320000)):
+            try:
+                u = fn()
+                if u:
+                    return u
+            except Exception:
+                continue
+    if platform == "qq" and sid:
+        try:
+            p = qq_preview(sid)
+            if p.get("url"):
+                return p["url"]
+        except Exception:
+            pass
+    # ③ kuwo 关键词兜底：任何平台都适用（网易云 VIP 曲/QQ 付费曲 → kuwo 找同名）
+    if title:
+        try:
+            from provider_kuwo import kuwo_search, kuwo_url
+            kw = f"{title} {artist}".strip()
+            want = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "", title).strip())
+            for pick in kuwo_search(kw, 10):
+                # 括号剥掉后精确同名才算命中；整体过坏标记检查——
+                # 「晴天 (KTV版伴奏)」剥括号后也等于晴天，不放行
+                t = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)",
+                                     "", pick.get("title") or "").strip())
+                if not want or t != want:
+                    continue
+                blob = _norm_txt((pick.get("title") or "") + (pick.get("artist") or ""))
+                if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
+                    continue
+                for br in (("2000kflac", "192kmp3") if pick.get("hasSQ")
+                           else ("192kmp3",)):
+                    u = kuwo_url(pick["id"], br)
+                    if u:
+                        return u
+        except Exception:
+            pass
+    # ④ migu 关键词兜底（免费 PQ 曲覆盖广，且 migu listen 直链无防盗链）
+    if title:
+        try:
+            kw = f"{title} {artist}".strip()
+            want = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "", title).strip())
+            for pick in ingest.migu_search(kw, 10):
+                t = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)",
+                                     "", pick.get("title") or "").strip())
+                if not want or t != want:
+                    continue
+                blob = _norm_txt((pick.get("title") or "") + (pick.get("artist") or ""))
+                if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
+                    continue
+                if want and want not in blob.replace(" ", ""):
+                    continue
+                u = ingest.migu_listen_url(pick["id"], pick.get("contentId", ""), "PQ")
+                if u:
+                    return u
+        except Exception:
+            pass
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -649,16 +840,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, {"error": f"{platform} tracks failed: {e}"})
         elif u.path == "/cloud_preview":
-            # GET /cloud_preview?platform=netease|qq&sid=<songId> -> 试听 URL
+            # GET /cloud_preview?platform=netease|qq&sid=<songId>&title=&artist=
+            # 三级兜底：MUSIC_U -> eapi -> kuwo 同名曲（播放与缓存共用）
             platform = (q.get("platform") or [""])[0]
             sid = (q.get("sid") or [""])[0]
+            title = (q.get("title") or [""])[0]
+            artist = (q.get("artist") or [""])[0]
             try:
-                if platform == "netease":
-                    from provider_netease import netease_url
-                    url, _ext = netease_url(sid, 320000, _netease_cookie())
-                    self._send(200, {"url": url})
-                else:
-                    self._send(200, qq_preview(sid))
+                url = _resolve_any(platform, sid, title, artist)
+                self._send(200, {"url": url})
             except Exception as e:
                 self._send(500, {"error": f"preview failed: {e}"})
         elif u.path == "/qq_send_authcode":
@@ -727,13 +917,20 @@ class Handler(BaseHTTPRequestHandler):
                 for r in results:
                     r["dl"] = _job_key(source, str(r["id"])) in {
                         k for k, v in _jobs.items() if v["state"] != "failed"}
+                    r["_score"] = _quality_score(kw, r)
                     out.append(r)
+            # 正版优先排序：评分高的在前（盗版/翻唱/伴奏沉底）
+            out.sort(key=lambda r: r["_score"], reverse=True)
+            for r in out:
+                r.pop("_score", None)
             self._send(200, {"results": out})
         elif u.path == "/status":
             _gc_jobs()
             with _lock:
                 self._send(200, {"jobs": [
-                    {"key": k, "name": v["name"], "state": v["state"]}
+                    {"key": k, "name": v["name"], "state": v["state"],
+                     **({"dl": v["dl"], "total": v["total"]}
+                        if "dl" in v and v.get("total") else {})}
                     for k, v in _jobs.items()
                 ][-50:]})
         else:
@@ -935,9 +1132,9 @@ header .sub{font-size:12px;opacity:.85;margin-top:3px}
  <div class="panel">
   <button class="close" onclick="closeDl()">✕</button>
   <h3>搜索下载</h3>
-  <div class="hint">咪咕 + 网易云 + 聚合源，三源搜索；点「下载」提交给电脑后台，完成后回曲库刷新可见。</div>
+  <div class="hint">酷狗咪咕网易云聚合，五源搜索正版优先；点「下载」提交给电脑后台（源失效自动换源），完成后回曲库刷新可见。</div>
   <div class="searchbar">
-   <input id="q" placeholder="歌名 / 歌手">
+   <input id="q" placeholder="歌名 / 歌手（五源聚合）">
    <button class="btn" id="goBtn" onclick="doSearch()">搜索</button>
   </div>
   <div id="results"></div>

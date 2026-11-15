@@ -339,15 +339,25 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   }
 
   /// 从占位 Song 的 id（cloud_<platform>_<sid>）解直链。
+  /// 带 title/artist：服务端 MUSIC_U/eapi 都解不出时按关键词走 kuwo 同名兜底。
   Future<String?> _resolveUrl(Song song) async {
     final parts = song.id.split('_');
     if (parts.length < 3) return null;
     final platform = parts[1];
     final sid = parts.sublist(2).join('_');
+    return _previewUrl(platform, sid, song.title, song.artist);
+  }
+
+  /// 调 /cloud_preview（三级兜底：MUSIC_U → eapi → kuwo 同名曲）。
+  Future<String?> _previewUrl(String platform, String sid,
+      [String title = '', String artist = '']) async {
     try {
       final r = await http.get(Uri.parse(
-              '${serverBase(widget.client.server)}/cloud_preview?platform=$platform&sid=${Uri.encodeComponent(sid)}'))
-          .timeout(const Duration(seconds: 15));
+              '${serverBase(widget.client.server)}/cloud_preview?platform=$platform'
+              '&sid=${Uri.encodeComponent(sid)}'
+              '&title=${Uri.encodeQueryComponent(title)}'
+              '&artist=${Uri.encodeQueryComponent(artist)}'))
+          .timeout(const Duration(seconds: 20));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
       final url = j['url'] as String?;
       return (url != null && url.isNotEmpty) ? url : null;
@@ -478,16 +488,11 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     String? url;
     final local = _localSong(t);
     if (local == null) {
-      try {
-        final r = await http.get(Uri.parse(
-                '${serverBase(widget.client.server)}/cloud_preview?platform=${widget.platform}&sid=${Uri.encodeComponent(sid)}'))
-            .timeout(const Duration(seconds: 15));
-        final j = jsonDecode(r.body) as Map<String, dynamic>;
-        url = j['url'] as String?;
-        if (mounted && (url == null || url.isEmpty)) {
-          showAppToast(context, '「${t['title']}」暂无免费音源，已从队列跳过（长按可下载入库）');
-        }
-      } catch (_) {}
+      url = await _previewUrl(widget.platform, sid,
+              '${t['title']}', '${t['artist']}');
+      if (mounted && (url == null || url.isEmpty)) {
+        showAppToast(context, '「${t['title']}」暂无免费音源，已从队列跳过（长按可下载入库）');
+      }
     }
     if (!mounted) return;
 
