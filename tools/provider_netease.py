@@ -85,6 +85,9 @@ def netease_url(song_id: int | str, br: int = 320000, cookie: str = "") -> tuple
     url = info.get("url")
     if not url:
         return None, ""
+    # 免登录/VIP 过期账号有时拿到 30s 试听片段（freeTrialInfo 标注）——当 None
+    if info.get("freeTrialInfo"):
+        return None, ""
     ext = info.get("type") or url.rsplit(".", 1)[-1].split("?")[0] or "mp3"
     return url, ext
 

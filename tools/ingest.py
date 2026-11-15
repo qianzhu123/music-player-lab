@@ -35,17 +35,34 @@ def http_json(url: str, headers: dict) -> dict | list:
     return json.loads(urllib.request.urlopen(req, timeout=20).read())
 
 
-def http_download(url: str, dest: Path) -> int:
+def http_download(url: str, dest: Path, on_progress=None) -> int:
+    """下载到 dest。on_progress(done_bytes, total_bytes|None) 分块回调（下载
+    进度透出到 /status 用）；重试第二遍时从 0 重新计。"""
     # 两次尝试（间隔 3s）：聚合源/免费直链抖动很常见，一次超时就 miss 太亏
     last_err: Exception | None = None
     for attempt in (1, 2):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA_PC})
-            data = urllib.request.urlopen(req, timeout=120).read()
-            if len(data) < 100_000:  # <100KB 多半是错误页而非歌曲
-                raise ValueError(f"suspiciously small ({len(data)}B)")
-            dest.write_bytes(data)
-            return len(data)
+            resp = urllib.request.urlopen(req, timeout=120)
+            total = int(resp.headers.get("Content-Length") or 0) or None
+            done = 0
+            chunks = []
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                done += len(chunk)
+                if on_progress:
+                    try:
+                        on_progress(done, total)
+                    except Exception:
+                        pass
+            size = done
+            if size < 100_000:  # <100KB 多半是错误页而非歌曲
+                raise ValueError(f"suspiciously small ({size}B)")
+            dest.write_bytes(b"".join(chunks))
+            return size
         except Exception as e:
             last_err = e
             print(f"  download attempt {attempt} failed: {e}")
@@ -267,7 +284,8 @@ PROVIDERS["eapi"] = {
 }
 
 
-def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "") -> Path | None:
+def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "",
+                 on_progress=None) -> Path | None:
     """Download a single picked song with tags. Returns dest path or None."""
     tone = prov["default_tone"]
     try:
@@ -290,7 +308,7 @@ def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "") -> Pat
     if dest.exists():
         print(f"  skip (exists): {dest.name}")
         return dest
-    size = http_download(url, dest)
+    size = http_download(url, dest, on_progress=on_progress)
     # lyrics: lrc text (netease) or lrc url (migu)
     lrc_text = meta.pop("_lrc_text", "")
     if not lrc_text and meta.get("lrc_url"):

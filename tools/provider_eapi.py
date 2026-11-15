@@ -49,6 +49,9 @@ def eapi_search(kw: str, limit: int = 10) -> list[dict]:
             "artist": ",".join(a.get("name", "") for a in (s.get("ar") or [])),
             "album": (s.get("al") or {}).get("name") or "",
             "fee": s.get("fee", 0),
+            # pop 0-100 热度（正版原曲通常 100，翻唱/翻制 60-80）：
+            # /search 排序与「正版原曲」徽标的数据源
+            "hot": int(float(s.get("pop") or 0)),
         })
     return out
 
@@ -59,7 +62,16 @@ def eapi_url(song_id: str, br: int = 320000) -> str | None:
                   {"ids": f"[{song_id}]", "br": br},
                   "http://interface.music.163.com/eapi/song/enhance/player/url")
         data = d.get("data") or []
-        return data[0].get("url") if data else None
+        if not data:
+            return None
+        info = data[0]
+        if not info.get("url"):
+            return None
+        # ⚠️ 免 cookie 通道对 VIP 曲给的是 30s 试听片段（freeTrialInfo 标注），
+        # 不是完整曲——按 None 处理，让上层换源兜底找真音源
+        if info.get("freeTrialInfo"):
+            return None
+        return info["url"]
     except Exception:
         return None
 

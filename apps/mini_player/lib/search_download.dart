@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -37,6 +36,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   bool searching = false;
   // 下载状态：jobKey -> state (downloading/done/failed)
   Map<String, String> jobs = {};
+  // 下载进度：jobKey -> (已下载字节, 总字节|null)
+  Map<String, (int, int?)> progress = {};
   Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
   Timer? _poll;
   // 上次搜索的关键词（下拉刷新重搜用）
@@ -67,14 +68,19 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       final j = json.decode(r.body) as Map<String, dynamic>;
       final list = (j['jobs'] as List? ?? []);
       final map = <String, String>{};
+      final prog = <String, (int, int?)>{};
       for (final item in list) {
         // 服务端现在直接回传 job key（provider:id），精确匹配
         final k = '${item['key']}';
         map[k] = item['state'] as String;
+        if (map[k] == 'downloading' && item['dl'] != null) {
+          prog[k] = (item['dl'] as int, item['total'] as int?);
+        }
         if (map[k] == 'done' && !_doneAt.containsKey(k)) {
           _doneAt[k] = DateTime.now();
         }
       }
+      progress = prog;
       // done 超过 90 秒的状态清除（与服务端 GC 同步）：重新搜索可再下载
       _doneAt.removeWhere((k, t) =>
           DateTime.now().difference(t) > const Duration(seconds: 90));
@@ -239,6 +245,14 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                             : (r.provider == 'netease'
                                 ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
                                 : ' · 播放${r.hot}');
+                        final pr = progress['${r.provider}:${r.id}'];
+                        // 进度文案：有总量给百分比，没有给已下载 MB
+                        String? progText;
+                        if (state == 'downloading' && pr != null) {
+                          progText = pr.$2 != null && pr.$2! > 0
+                              ? '${(pr.$1 * 100 / pr.$2!).clamp(0, 100).toStringAsFixed(0)}%'
+                              : '${(pr.$1 / 1048576).toStringAsFixed(1)}MB';
+                        }
                         return ListTile(
                           dense: true,
                           leading: Icon(
@@ -258,9 +272,17 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                                       ? Colors.green.shade700
                                       : Colors.grey.shade500)),
                           trailing: state == 'downloading'
-                              ? const SizedBox(
-                                  width: 20, height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2))
+                              ? (progText != null
+                                  ? Text(progText,
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary))
+                                  : const SizedBox(
+                                      width: 20, height: 20,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2)))
                               : state == 'done'
                                   ? const Icon(Icons.check_circle, color: Colors.green)
                                   : IconButton(
