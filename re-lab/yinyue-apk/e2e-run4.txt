@@ -1,0 +1,20 @@
+[
+  {
+    "platform": "netease",
+    "id": 2668397359,
+    "name": "���� (ԭ�� �ܽ���)",
+    "artist": "RyaVocal",
+    "url": "http://m701.music.126.net/20261115133229/4cf67f31602df24180fae6bea5353a52/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/57805176072/bd3c/9ae5/2741/39c5dfb981f46982085157a170b08ed4.mp3?vuutv=geNknxd7TvdsY2M7nwmXd//YKXsUhSYM92yk9Yx9bWH8CZcfgSGmi0p58r36bJiPmo0QxvTKyByfJt15v5nZVG/gOTHV94+FKWWnf5Ak6MvGbo/4wirTbKxDZrOkwmek&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  },
+  {
+    "platform": "netease",
+    "id": 2653714443,
+    "name": "���� (Ů����))",
+    "artist": "GYBeat",
+    "url": "http://m701.music.126.net/20261115133230/c3ef7276e6a841ff211f27a6de99e884/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/56913758349/0062/1ecb/bd8f/c40389617c83e44325124550d0ab0b47.mp3?vuutv=DflesQ2KAO5EqdV/qOJvYJF5b5RNZ0xtXnbSDaLEbT4LjTZrURu1tsXgTsk7aE1i6htWB51z3oYtYIQKA+DzFMwGUXfjO80wtq5UfTFTzfnZqoxTUiq1hPF/6iTI00hC&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+
+# total 2 downloadable link(s) for '����'
+  }
+]

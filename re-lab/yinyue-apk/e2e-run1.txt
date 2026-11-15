@@ -1,0 +1,22 @@
+[warn] kuwo chain: Expecting value: line 1 column 1 (char 0)
+[warn] kugou chain: 'ascii' codec can't encode characters in position 132-133: ordinal not in range(128)
+
+[
+  {
+    "platform": "netease",
+    "id": 2668397359,
+    "name": "���� (ԭ�� �ܽ���)",
+    "artist": "RyaVocal",
+    "url": "http://m801.music.126.net/20261115131910/7c8589dba0266bec29c33c3a8758bf4a/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/57805176072/bd3c/9ae5/2741/39c5dfb981f46982085157a170b08ed4.mp3?vuutv=ui3SxLLFCUdgjsQz5ejfqLxc6r51uIQj4tJfXGj5bNiG8VnfsDk8IO7mPGGMoGdbzltXCrNUqOxdrRIwaNNKQuhDG/aoqM+vxtUxpphLWNIpl3FxicgMsHHS/60SoPQq&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  },
+  {
+    "platform": "netease",
+    "id": 2653714443,
+    "name": "���� (Ů����))",
+    "artist": "GYBeat",
+    "url": "http://m801.music.126.net/20261115131910/5b88d80f314ee93fc62b05b2b5f154a3/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/56913758349/0062/1ecb/bd8f/c40389617c83e44325124550d0ab0b47.mp3?vuutv=TV6Eg1eKGWrLRAVCnjLDuHa/Mu0mps79/bwb14dkqmXX4/CQmOyXFE+++5ZgpJpmS1FpIXiulH/rglvu3NIiGQS/YyA4YcOgTuydausGqFgwfPEsb3D0YH+eSACkVj06&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  }
+]
+# total 2 downloadable link(s) for '����'

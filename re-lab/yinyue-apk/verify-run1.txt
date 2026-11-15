@@ -1,0 +1,7 @@
+=== keyword: ���� ===
+[1] 5100/aggregate/search FAIL: Remote end closed connection without response
+[2] 8070/fuzzySearch FAIL: Remote end closed connection without response
+[3] skip: no file_id from step 2
+[4] kugou MD5-signed search HTTP 200, items=5
+    first: {"SongName": "����", "FileHash": "B3A52A7A958BF0AED0EBFBA2E9A818B7"}
+[4/5] kugou chain FAIL: Remote end closed connection without response

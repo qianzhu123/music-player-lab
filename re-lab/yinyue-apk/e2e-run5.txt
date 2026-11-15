@@ -1,0 +1,47 @@
+[
+
+  {
+    "platform": "kuwo",
+    "rid": "51685512",
+    "name": "���� (KTV�����)",
+    "artist": "�ܽ���",
+    "hasSQ": true,
+    "url": "http://car-bj.kuwo.cn/c8dd1b79f6604ab8f009f251af79d0fe/6af93efa/ny/resource/a3/63/35/2130580257.aac?bitrate$48&format$aac&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "2000kflac"
+  },
+  {
+    "platform": "kuwo",
+    "rid": "192580353",
+    "name": "���� (����Remix��)",
+    "artist": "DJ����\\\\u0026����\\\\u0026����\\\\u0026DJ",
+    "hasSQ": true,
+    "url": "http://car-lw.kuwo.cn/9756aa939fe356d76ec372eca6dead5e/6af93efa/resource/30106/trackmedia/F000003L4IXN3TEkEU.flac?bitrate$2000&format$flac&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "2000kflac"
+  },
+  {
+    "platform": "kuwo",
+    "rid": "256484839",
+    "name": "����",
+    "artist": "Zyboy����",
+    "hasSQ": false,
+# total 5 downloadable link(s) for '����'
+    "url": "http://car-bj.kuwo.cn/edc2125ba99ef5d0ade1b46716fe394a/6af93efa/nf/resource/n3/68/33/1660196083.mp3?bitrate$128&format$mp3&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "192kmp3"
+  },
+  {
+    "platform": "netease",
+    "id": 2668397359,
+    "name": "���� (ԭ�� �ܽ���)",
+    "artist": "RyaVocal",
+    "url": "http://m801.music.126.net/20261115133625/ee77f352912bae04d3d504789eb9f52c/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/57805176072/bd3c/9ae5/2741/39c5dfb981f46982085157a170b08ed4.mp3?vuutv=tlWrDLT9GEQNyZ3JTFRJSF/qODs2BrvfEwstDedtuAifPA8gKnbxL2rEEIYLenUiEuP/vQ52gvpYcYm0BvKPN/1EM+jDTWuH/h2Kz36yqGSEafIyxmaluoYgjFYo6mnH&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  },
+  {
+    "platform": "netease",
+    "id": 2653714443,
+    "name": "���� (Ů����))",
+    "artist": "GYBeat",
+    "url": "http://m701.music.126.net/20261115133625/29c4ea0bc7384c58b4d6c71aa6e72bce/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/56913758349/0062/1ecb/bd8f/c40389617c83e44325124550d0ab0b47.mp3?vuutv=Tc7jbK7man/lRW4koFaV+7dVNQ38pNjl27geGVf/jZgbWdrFdtjP1CHCI3Pl82rbYlOtn0F9k9I2L4WgwOSOa2PtIHgHg++/bbl/ydnxFNHNXrEcZUS7lBA27HAppEsO&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  }
+]

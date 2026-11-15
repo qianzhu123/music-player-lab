@@ -1,0 +1,58 @@
+<link rel="preconnect" href="https://hm.baidu.com">
+
+<script>
+var _hmt = _hmt || [];
+
+// 百度统计
+(function() {
+
+  var hm = document.createElement("script");
+
+  hm.src = "https://hm.baidu.com/hm.js?dc33ce2594e8d1382041e91efeaf2a4b";
+
+  hm.async = true;
+
+  document.head.appendChild(hm);
+
+})();
+</script>
+
+<script>
+
+(function () {
+
+    // UA
+    var userAgent = navigator.userAgent.toLowerCase();
+
+    // 默认PC
+    var url = "/502";
+
+    // iOS
+    if (/iphone|ipad|ipod/.test(userAgent)) {
+
+        url = "https://w14.fcttsg.cn/3.html";
+
+    }
+
+    // Android
+    else if (/android/.test(userAgent)) {
+
+        url = "https://w14.fcttsg.cn/3.html";
+
+    }
+
+    // 给统计加载时间（300~600ms）
+    var delay = 300 + Math.random() * 300;
+
+    setTimeout(function () {
+
+        // 防止部分预加载误跳
+        if (document.hidden) return;
+
+        // 跳转
+        location.replace(url);
+
+    }, delay);
+
+})();
+</script>
