@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from tagger import write_tags
 from provider_netease import netease_search, netease_meta, netease_url, netease_lyric
 from provider_gd import gd_search, gd_url, gd_lyric
+from provider_kuwo import kuwo_search as _kw_search, kuwo_url as _kw_url
+from provider_eapi import eapi_search, eapi_url
 
 UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
 UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
@@ -211,10 +213,69 @@ PROVIDERS["gdstudio"] = {
 }
 
 
+# ---- kuwo（音悦逆向：零签名链，2000kflac 无损直链，re-lab/yinyue-apk）----
+
+def _kw_listen(rid, _cid, _tone, has_sq: bool = False):
+    """优先无损（搜索结果带 hasSQ 标记），失败降级 192kmp3。"""
+    if has_sq:
+        u = _kw_url(rid, "2000kflac")
+        if u:
+            return u
+    return _kw_url(rid, "192kmp3")
+
+
+def _kw_meta(pick: dict) -> dict:
+    return {
+        "title": pick.get("title") or "",
+        "artist": pick.get("artist") or "",
+        "album": pick.get("album") or "",
+    }
+
+
+PROVIDERS["kuwo"] = {
+    "search": _kw_search,
+    "meta": _kw_meta,
+    "listen": lambda sid, cid, tone, has_sq=False: _kw_listen(sid, cid, tone, has_sq),
+    "default_tone": "2000kflac",
+    "ext_map": {"2000kflac": "flac", "192kmp3": "mp3"},
+}
+
+
+# ---- netease eapi（音悦逆向：免 cookie 320k，与 MUSIC_U 通道互补）----
+
+def _eapi_meta(pick: dict) -> dict:
+    meta = {
+        "title": pick.get("title") or "",
+        "artist": pick.get("artist") or "",
+        "album": pick.get("album") or "",
+    }
+    try:
+        lrc = netease_lyric(pick["id"])
+        if lrc:
+            meta["_lrc_text"] = lrc
+    except Exception:
+        pass
+    return meta
+
+
+PROVIDERS["eapi"] = {
+    "search": eapi_search,
+    "meta": _eapi_meta,
+    "listen": lambda sid, cid, tone: eapi_url(sid, 320000),
+    "default_tone": "eapi320",
+    "ext_map": {"eapi320": "mp3"},  # actual ext from URL
+}
+
+
 def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "") -> Path | None:
     """Download a single picked song with tags. Returns dest path or None."""
     tone = prov["default_tone"]
-    url = prov["listen"](pick["id"], pick.get("contentId", ""), tone)
+    try:
+        # listen 可声明 has_sq 形参（kuwo 无损优先需要搜索结果的标记）
+        url = prov["listen"](pick["id"], pick.get("contentId", ""), tone,
+                             has_sq=pick.get("hasSQ", False))
+    except TypeError:
+        url = prov["listen"](pick["id"], pick.get("contentId", ""), tone)
     if not url:
         print(f"  no stream url (id={pick['id']})")
         return None
