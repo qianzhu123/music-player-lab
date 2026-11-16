@@ -82,7 +82,11 @@ class ListStore {
   static Future<void> moveToTrash(
       List<TrashItem> items, List<String> allIdsInOrder) async {
     final sp = await SharedPreferences.getInstance();
-    final trash = _trash(sp)..addAll(items);
+    // 同 id 去重：重复删除会追加新记录把 deletedAtMs 刷新，
+    // 回收站倒序展示后永远显示「刚删 1 天」——保留最早删除时间
+    final trash = _trash(sp)
+      ..removeWhere((t) => items.any((n) => n.id == t.id))
+      ..addAll(items);
     await sp.setString(_trashKey, jsonEncode(trash.map((t) => t.toJson()).toList()));
     await sp.setString(_orderKey, jsonEncode(allIdsInOrder));
     await _syncHidden(sp, trash);
@@ -126,9 +130,17 @@ class ListStore {
     final raw = sp.getString(_trashKey);
     if (raw == null) return [];
     try {
-      return (jsonDecode(raw) as List)
+      final all = (jsonDecode(raw) as List)
           .map((e) => TrashItem.fromJson(e as Map<String, dynamic>))
           .toList();
+      // 读路径归一：同 id 只留最早删除时间（修复重复条目把
+      // 「X 天后自动清除」永远顶在 29 天的问题，存量数据即时生效）
+      final byId = <String, TrashItem>{};
+      for (final t in all) {
+        final old = byId[t.id];
+        if (old == null || t.deletedAtMs < old.deletedAtMs) byId[t.id] = t;
+      }
+      return byId.values.toList();
     } catch (_) {
       return [];
     }

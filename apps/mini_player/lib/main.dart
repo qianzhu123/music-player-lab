@@ -66,6 +66,30 @@ class _MiniPlayerAppState extends State<MiniPlayerApp> {
           useMaterial3: true,
         ),
         themeMode: _themeMode,
+        // 自定义背景（v2.9.28 治本）：挂 MaterialApp.builder——
+        // 位于 Navigator 之下、所有路由（含推入的曲库/歌单等子页面）
+        // 之下。v2.9.27 挂在 RootPage 的 Stack 里，首页/我的各自的
+        // 不透明 Scaffold 会把它盖住，推入的子页面更是完全够不到。
+        builder: (context, child) {
+          if (child == null) return const SizedBox.shrink();
+          return ValueListenableBuilder<String?>(
+            valueListenable: BackgroundStore.active,
+            builder: (context, bgFile, _) {
+              if (bgFile == null) return child;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  _AppBackground(file: bgFile),
+                  // 内容整体透背景：透明 Scaffold + 透明主题组件
+                  Theme(
+                    data: _transparentTheme(Theme.of(context)),
+                    child: child,
+                  ),
+                ],
+              );
+            },
+          );
+        },
         home: RootPage(handler: widget.handler),
       ),
     );
@@ -92,6 +116,46 @@ class ThemeChanger extends InheritedWidget {
       oldWidget.mode != mode;
 }
 
+/// 背景层：全屏图片 + 半透明 scrim 压暗保可读。
+class _AppBackground extends StatelessWidget {
+  final String file;
+  const _AppBackground({required this.file});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File>(
+      future: BackgroundStore.fileOf(file),
+      builder: (context, snap) {
+        final f = snap.data;
+        if (f == null || !f.existsSync()) return const SizedBox.shrink();
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.file(f, fit: BoxFit.cover, gaplessPlayback: true),
+            ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 背景激活时的透明主题：Scaffold/AppBar/导航条/卡片一律透出背景。
+/// 卡片保留 85% surface 底色（列表文字仍可读，透出背景轮廓）。
+ThemeData _transparentTheme(ThemeData base) {
+  return base.copyWith(
+    scaffoldBackgroundColor: Colors.transparent,
+    appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent),
+    navigationBarTheme: base.navigationBarTheme.copyWith(
+      backgroundColor: Colors.transparent,
+    ),
+    cardTheme: base.cardTheme.copyWith(
+      color: base.colorScheme.surface.withValues(alpha: 0.85),
+    ),
+    canvasColor: Colors.transparent,
+  );
+}
+
 class RootPage extends StatefulWidget {
   final AudioHandler handler;
   const RootPage({super.key, required this.handler});
@@ -107,9 +171,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   bool connecting = false;
   DateTime _lastUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // ---- 自定义背景（v2.9.27）----
+  // ---- 自定义背景（v2.9.27 起，v2.9.28 移交全局 builder 层）----
   BackgroundStore? _bg;
-  String? _bgFile; // 本次会话展示的文件名
   Timer? _bgTimer;
 
   @override
@@ -123,14 +186,10 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
 
   Future<void> _initBg() async {
     final b = await BackgroundStore.load();
-    if (!mounted) return;
-    setState(() {
-      _bg = b;
-      // rotate 模式每次打开推进一张；其他模式按设置取
-      b.advanceRotate().then((f) {
-        if (mounted) setState(() => _bgFile = f);
-      });
-    });
+    _bg = b;
+    // rotate 模式每次打开推进一张；其他模式按设置取
+    final f = await b.advanceRotate();
+    BackgroundStore.active.value = f;
     _armBgTimer();
   }
 
@@ -141,18 +200,16 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     if (b == null || b.mode != 'carousel' || b.files.length < 2) return;
     _bgTimer = Timer.periodic(Duration(minutes: b.intervalMin.clamp(1, 60)), (_) async {
       final f = await b.advanceCarousel();
-      if (mounted) setState(() => _bgFile = f);
+      BackgroundStore.active.value = f;
     });
   }
 
   /// 背景设置页改完回调：重读设置并刷新。
   Future<void> _reloadBg() async {
     final b = await BackgroundStore.load();
-    if (!mounted) return;
-    setState(() {
-      _bg = b;
-      _bgFile = b.pickForSession();
-    });
+    _bg = b;
+    final f = b.pickForSession();
+    BackgroundStore.active.value = f;
     _armBgTimer();
   }
 
@@ -257,30 +314,6 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  /// 背景层（v2.9.27）：图片垫在内容之下，上面盖半透明 scrim 保可读性。
-  Widget _buildBgLayer() {
-    final b = _bg;
-    final f = _bgFile;
-    if (b == null || f == null || b.files.isEmpty) return const SizedBox.shrink();
-    return FutureBuilder<File>(
-      future: BackgroundStore.fileOf(f),
-      builder: (context, snap) {
-        final file = snap.data;
-        if (file == null || !await_exists(file)) return const SizedBox.shrink();
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.file(file, fit: BoxFit.cover, gaplessPlayback: true),
-            // scrim：保证文字/按钮在任何图上都可读
-            ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
-          ],
-        );
-      },
-    );
-  }
-
-  static bool await_exists(File f) => f.existsSync();
-
   @override
   Widget build(BuildContext context) {
     if (client == null) {
@@ -296,88 +329,50 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     } else {
       ProgressHub.instance.stopPolling();
     }
-    final hasBg = _bg != null && _bg!.files.isNotEmpty && _bgFile != null;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        // 背景垫底（所有按钮/列表之下）
-        if (hasBg) _buildBgLayer(),
-        // 内容层：有背景时 Scaffold 透明，AppBar/卡片同透明
-        Scaffold(
-          backgroundColor: hasBg ? Colors.transparent : null,
-          body: Column(
-            children: [
-              // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
-              const ProgressBanner(),
-              Expanded(
-                child: tab == 0
-                    ? HomePage(
-                        client: client!,
-                        handler: widget.handler,
-                        connected: connected,
-                        connecting: connecting,
-                        onConnect: _connect,
-                        onDisconnect: _disconnect,
-                      )
-                    : MinePage(
-                        client: client!,
-                        handler: widget.handler,
-                        onOpenBackgroundSettings: _reloadBg,
-                      ),
-              ),
+    // 背景层已上移 MaterialApp.builder（v2.9.28）：这里只负责普通内容
+    return Scaffold(
+      body: Column(
+        children: [
+          // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
+          const ProgressBanner(),
+          Expanded(
+            child: tab == 0
+                ? HomePage(
+                    client: client!,
+                    handler: widget.handler,
+                    connected: connected,
+                    connecting: connecting,
+                    onConnect: _connect,
+                    onDisconnect: _disconnect,
+                  )
+                : MinePage(
+                    client: client!,
+                    handler: widget.handler,
+                    onOpenBackgroundSettings: _reloadBg,
+                  ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MiniBar(
+            client: client!,
+            onOpenPlayer: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
+            ),
+          ),
+          const PlayerProgressBar(),
+          NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (i) => setState(() => tab = i),
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
+              NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
             ],
           ),
-          bottomNavigationBar: hasBg
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MiniBar(
-                      client: client!,
-                      onOpenPlayer: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
-                      ),
-                    ),
-                    const PlayerProgressBar(),
-                    // 背景模式下导航条透明，透出背景
-                    Theme(
-                      data: Theme.of(context).copyWith(
-                        navigationBarTheme: NavigationBarThemeData(
-                          backgroundColor: Colors.transparent,
-                        ),
-                      ),
-                      child: NavigationBar(
-                        selectedIndex: tab,
-                        onDestinationSelected: (i) => setState(() => tab = i),
-                        destinations: const [
-                          NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
-                          NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
-                        ],
-                      ),
-                    ),
-                  ],
-                )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MiniBar(
-                      client: client!,
-                      onOpenPlayer: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
-                      ),
-                    ),
-                    const PlayerProgressBar(),
-                    NavigationBar(
-                      selectedIndex: tab,
-                      onDestinationSelected: (i) => setState(() => tab = i),
-                      destinations: const [
-                        NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
-                        NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
-                      ],
-                    ),
-                  ],
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

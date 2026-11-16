@@ -242,7 +242,7 @@ class _MinePageState extends State<MinePage> {
               ListTile(
                 leading: Icon(Icons.delete_outline,
                     color: trashCount > 0 ? Colors.orange : Colors.grey),
-                title: Text('回收站${trashCount > 0 ? ' ($trashCount)' : ''}'),
+                title: const Text('回收站'),
                 subtitle: const Text('删除的歌保留 30 天，可恢复',
                     style: TextStyle(fontSize: 12)),
                 onTap: _openTrash,
@@ -291,9 +291,7 @@ class _MinePageState extends State<MinePage> {
               // 最近播放（v2.9.26 收起为一行，点进单独页看全部记录）
               ListTile(
                 leading: const Icon(Icons.history, color: Colors.grey),
-                title: Text(recent == null
-                    ? '最近播放'
-                    : '最近播放 (${recent!.length})'),
+                title: const Text('最近播放'),
                 subtitle: const Text('查看完整播放记录', style: TextStyle(fontSize: 12)),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () async {
