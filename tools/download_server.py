@@ -17,6 +17,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -114,6 +115,170 @@ def _delete_song(sid: str) -> tuple[bool, str]:
         return True, f"已删除 {len(removed)} 个文件"
     except Exception as e:
         return False, f"delete failed: {e}"
+
+
+# ---- 自定义音频：上传 + 裁剪片段（v2.9.25）----------------------------------
+# 上传：POST /upload_audio?title=&artist=  body=原始音频字节（任意格式）
+#       ffmpeg 统一转 320k mp3 → library/「artist - title.mp3」→ startScan
+# 裁剪：POST /trim_audio {id: <navidrome sid>, start: 秒, end: 秒,
+#                         title/artist 可选（默认「原曲 (片段 a-b)」）}
+#       对曲库现有歌用 ffmpeg -ss/-to 切片，产物作为独立曲目入库，原曲保留。
+
+AUDIO_UPLOAD_MAX = 200 * 1024 * 1024  # 200MB 上传上限
+_FFMPEG = "ffmpeg"
+
+
+def _ffprobe_duration(path: Path) -> float | None:
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        return float(r.stdout.strip())
+    except Exception:
+        return None
+
+
+def _ffmpeg_convert(src: Path, dest: Path) -> tuple[bool, str]:
+    """任意音频 → 320k mp3（手机端 just_audio 兼容性最大化）。"""
+    try:
+        r = subprocess.run(
+            [_FFMPEG, "-y", "-i", str(src), "-codec:a", "libmp3lame",
+             "-b:a", "320k", "-vn", str(dest)],
+            capture_output=True, text=True, timeout=300,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        if r.returncode != 0 or not dest.exists():
+            return False, (r.stderr or "")[-500:]
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def _ffmpeg_trim(src: Path, dest: Path, start: float, end: float) -> tuple[bool, str]:
+    """切片并统一转 320k mp3（-ss 放 -i 前快速定位，重编码保证时长精确）。"""
+    try:
+        r = subprocess.run(
+            [_FFMPEG, "-y", "-ss", f"{start:.2f}", "-to", f"{end:.2f}",
+             "-i", str(src), "-codec:a", "libmp3lame", "-b:a", "320k",
+             "-vn", str(dest)],
+            capture_output=True, text=True, timeout=300,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        if r.returncode != 0 or not dest.exists():
+            return False, (r.stderr or "")[-500:]
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def _trigger_scan() -> None:
+    """入库后触发 Navidrome 扫描（Scanner.ScheduleMinutes=0 全手动）。"""
+    try:
+        server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+        q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
+                                    "c": "web_admin", "f": "json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener.open(f"{server}/rest/startScan.view?{q}", timeout=15).read()
+    except Exception as e:
+        print(f"[scan] trigger failed: {e}")
+
+
+def _handle_upload_audio(q: dict, body: bytes) -> tuple[int, dict]:
+    """自定义音频上传：转 mp3 → 打标 → library/ → 扫描。"""
+    title = _sanitize((q.get("title") or [""])[0].strip())
+    artist = _sanitize((q.get("artist") or [""])[0].strip()) or "自定义音频"
+    album = _sanitize((q.get("album") or [""])[0].strip()) or "我的上传"
+    if not title:
+        return 400, {"error": "title required"}
+    if len(body) == 0:
+        return 400, {"error": "empty body"}
+    if len(body) > AUDIO_UPLOAD_MAX:
+        return 400, {"error": f"too large ({len(body)} bytes, max {AUDIO_UPLOAD_MAX})"}
+    tmp = LIB / f"_upload_tmp_{int(time.time())}.bin"
+    dest = LIB / f"{artist} - {title}.mp3"
+    if dest.exists():
+        return 400, {"error": f"已存在同名曲目：{artist} - {title}"}
+    try:
+        tmp.write_bytes(body)
+        ok, err = _ffmpeg_convert(tmp, dest)
+        if not ok:
+            tmp.unlink(missing_ok=True)
+            return 500, {"error": f"ffmpeg 转码失败: {err}"}
+    finally:
+        tmp.unlink(missing_ok=True)
+    dur = _ffprobe_duration(dest)
+    if dur is None:
+        dest.unlink(missing_ok=True)
+        return 400, {"error": "不是可识别的音频文件（ffmpeg 解析失败）"}
+    try:
+        from tagger import write_tags
+        write_tags(dest, {"title": title, "artist": artist, "album": album})
+    except Exception as e:
+        print(f"[upload] tag failed: {e}")
+    _trigger_scan()
+    return 200, {"ok": True, "file": dest.name, "duration": round(dur, 1)}
+
+
+def _handle_trim_audio(body: dict) -> tuple[int, dict]:
+    """曲库现有歌裁剪片段：ffmpeg 切片 → 独立曲目入库（原曲保留）。"""
+    sid = str(body.get("id", ""))
+    try:
+        start = float(body.get("start", 0))
+        end = float(body.get("end", 0))
+    except (TypeError, ValueError):
+        return 400, {"error": "start/end must be numbers"}
+    if not (0 <= start < end) or end - start < 1:
+        return 400, {"error": "片段无效（需 0<=start<end 且时长>=1 秒）"}
+    if end - start > 3600:
+        return 400, {"error": "片段过长（上限 1 小时）"}
+    # 查 Navidrome 拿原曲信息 → 定位平铺文件（与 _delete_song 同映射）
+    server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+    q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
+                                "c": "web_admin", "f": "json", "id": sid})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        d = json.loads(opener.open(f"{server}/rest/getSong.view?{q}", timeout=15).read())
+        song = d.get("subsonic-response", {}).get("song")
+    except Exception as e:
+        return 502, {"error": f"查不到原曲: {e}"}
+    if not song:
+        return 404, {"error": "song not found"}
+    src_artist = _sanitize(song.get("artist", ""))
+    src_title = _sanitize(song.get("title", ""))
+    src = None
+    for ext in (".mp3", ".flac", ".m4a"):
+        p = LIB / f"{src_artist} - {src_title}{ext}"
+        if p.exists():
+            src = p
+            break
+    if src is None:
+        return 404, {"error": f"曲库文件不存在: {src_artist} - {src_title}"}
+    dur = _ffprobe_duration(src) or 0
+    if dur and end > dur + 1:
+        return 400, {"error": f"end 超出曲长（{dur:.0f}s）"}
+    # 产物命名：「原曲 (片段 0:58-1:32)」，artist 保留原歌手便于检索
+    def _mmss(s: float) -> str:
+        return f"{int(s) // 60}:{int(s) % 60:02d}"
+    title = str(body.get("title") or "").strip() or \
+        f"{src_title} (片段 {_mmss(start)}-{_mmss(end)})"
+    title = _sanitize(title)  # ⚠️ 默认名含冒号（0:01），必须过 sanitize（Windows 禁冒号）
+    artist = _sanitize(str(body.get("artist") or "").strip()) or src_artist
+    dest = LIB / f"{artist} - {title}.mp3"
+    if dest.exists():
+        return 400, {"error": f"已存在同名片段：{dest.name}"}
+    ok, err = _ffmpeg_trim(src, dest, start, end)
+    if not ok:
+        dest.unlink(missing_ok=True)
+        return 500, {"error": f"ffmpeg 裁剪失败: {err}"}
+    try:
+        from tagger import write_tags
+        write_tags(dest, {"title": title, "artist": artist,
+                          "album": song.get("album", "") or "片段"})
+    except Exception as e:
+        print(f"[trim] tag failed: {e}")
+    _trigger_scan()
+    return 200, {"ok": True, "file": dest.name,
+                 "duration": round(_ffprobe_duration(dest) or 0, 1)}
 
 
 def _load_order() -> list[str]:
@@ -970,6 +1135,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             except Exception as e:
                 self._send(400, {"error": f"bad stats: {e}"})
+            return
+        if self.path.startswith("/upload_audio"):
+            # 自定义音频上传：body=原始音频字节，元数据走 query
+            # （multipart 在 http.server 上繁琐，App 端直接 PUT body 更简单）
+            try:
+                u = urllib.parse.urlparse(self.path)
+                q = urllib.parse.parse_qs(u.query)
+                length = int(self.headers.get("Content-Length", 0))
+                if length > AUDIO_UPLOAD_MAX:
+                    self._send(400, {"error": "file too large"})
+                    return
+                body = self.rfile.read(length) if length > 0 else b""
+                code, resp = _handle_upload_audio(q, body)
+                self._send(code, resp)
+            except Exception as e:
+                self._send(500, {"error": str(e)})
+            return
+        if self.path == "/trim_audio":
+            # 曲库现有歌裁剪片段：{id, start, end, title?, artist?}
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                code, resp = _handle_trim_audio(body)
+                self._send(code, resp)
+            except Exception as e:
+                self._send(500, {"error": str(e)})
             return
         if self.path != "/download":
             self._send(404, {"error": "not found"})
