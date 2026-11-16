@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -8,6 +9,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 设置（列表/模式/固定张/轮播间隔）存 SP 'bg_settings_v1'。
 class BackgroundStore {
   static const _spKey = 'bg_settings_v1';
+
+  /// 当前会话展示的背景文件名（null=无背景）。
+  /// MaterialApp.builder 监听它决定背景层显隐与透明主题（v2.9.28：
+  /// 背景层必须挂全路由底层，否则首页/我的各自的不透明 Scaffold
+  /// 以及推入的子页面会把 RootPage 的背景全部盖住）。
+  static final ValueNotifier<String?> active = ValueNotifier(null);
 
   /// 展示模式：
   /// fixed   固定展示某一张
