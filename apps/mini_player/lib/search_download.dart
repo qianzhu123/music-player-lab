@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'audio_handler.dart';
+import 'custom_audio_page.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
@@ -160,7 +161,19 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('搜索下载')),
+      appBar: AppBar(
+        title: const Text('搜索下载'),
+        actions: [
+          // 自定义音频入口（v2.9.25）：上传手机音频 / 裁剪曲库片段
+          IconButton(
+            icon: const Icon(Icons.library_music_outlined),
+            tooltip: '自定义音频（上传/裁剪）',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => CustomAudioPage(
+                    client: widget.client, handler: widget.handler))),
+          ),
+        ],
+      ),
       bottomNavigationBar: PlayerBottomBar(
         onOpenPlayer: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
