@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
+import 'background_store.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
 import 'progress_hub.dart';
@@ -103,12 +107,53 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   bool connecting = false;
   DateTime _lastUpdateCheck = DateTime.fromMillisecondsSinceEpoch(0);
 
+  // ---- 自定义背景（v2.9.27）----
+  BackgroundStore? _bg;
+  String? _bgFile; // 本次会话展示的文件名
+  Timer? _bgTimer;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadSaved(); // 只读已存连接信息，不 ping
     widget.handler.playError.addListener(_showPlayError);
+    _initBg();
+  }
+
+  Future<void> _initBg() async {
+    final b = await BackgroundStore.load();
+    if (!mounted) return;
+    setState(() {
+      _bg = b;
+      // rotate 模式每次打开推进一张；其他模式按设置取
+      b.advanceRotate().then((f) {
+        if (mounted) setState(() => _bgFile = f);
+      });
+    });
+    _armBgTimer();
+  }
+
+  /// carousel 模式：会话内定时换下一张。
+  void _armBgTimer() {
+    _bgTimer?.cancel();
+    final b = _bg;
+    if (b == null || b.mode != 'carousel' || b.files.length < 2) return;
+    _bgTimer = Timer.periodic(Duration(minutes: b.intervalMin.clamp(1, 60)), (_) async {
+      final f = await b.advanceCarousel();
+      if (mounted) setState(() => _bgFile = f);
+    });
+  }
+
+  /// 背景设置页改完回调：重读设置并刷新。
+  Future<void> _reloadBg() async {
+    final b = await BackgroundStore.load();
+    if (!mounted) return;
+    setState(() {
+      _bg = b;
+      _bgFile = b.pickForSession();
+    });
+    _armBgTimer();
   }
 
   void _showPlayError() {
@@ -116,13 +161,6 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     if (msg == null || !mounted) return;
     showAppToast(context, msg);
     widget.handler.playError.value = null;
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    widget.handler.playError.removeListener(_showPlayError);
-    super.dispose();
   }
 
   /// 回前台：已连接时静默检查更新。未连接不打扰（连接是显式动作）。
@@ -212,6 +250,38 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   }
 
   @override
+  void dispose() {
+    _bgTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    widget.handler.playError.removeListener(_showPlayError);
+    super.dispose();
+  }
+
+  /// 背景层（v2.9.27）：图片垫在内容之下，上面盖半透明 scrim 保可读性。
+  Widget _buildBgLayer() {
+    final b = _bg;
+    final f = _bgFile;
+    if (b == null || f == null || b.files.isEmpty) return const SizedBox.shrink();
+    return FutureBuilder<File>(
+      future: BackgroundStore.fileOf(f),
+      builder: (context, snap) {
+        final file = snap.data;
+        if (file == null || !await_exists(file)) return const SizedBox.shrink();
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.file(file, fit: BoxFit.cover, gaplessPlayback: true),
+            // scrim：保证文字/按钮在任何图上都可读
+            ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
+          ],
+        );
+      },
+    );
+  }
+
+  static bool await_exists(File f) => f.existsSync();
+
+  @override
   Widget build(BuildContext context) {
     if (client == null) {
       return LoginPage(onOk: (c) => setState(() {
@@ -226,45 +296,88 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     } else {
       ProgressHub.instance.stopPolling();
     }
-    return Scaffold(
-      body: Column(
-        children: [
-          // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
-          const ProgressBanner(),
-          Expanded(
-            child: tab == 0
-                ? HomePage(
-                    client: client!,
-                    handler: widget.handler,
-                    connected: connected,
-                    connecting: connecting,
-                    onConnect: _connect,
-                    onDisconnect: _disconnect,
-                  )
-                : MinePage(client: client!, handler: widget.handler),
-          ),
-        ],
-      ),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MiniBar(
-            client: client!,
-            onOpenPlayer: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
-            ),
-          ),
-          const PlayerProgressBar(),
-          NavigationBar(
-            selectedIndex: tab,
-            onDestinationSelected: (i) => setState(() => tab = i),
-            destinations: const [
-              NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
-              NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+    final hasBg = _bg != null && _bg!.files.isNotEmpty && _bgFile != null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 背景垫底（所有按钮/列表之下）
+        if (hasBg) _buildBgLayer(),
+        // 内容层：有背景时 Scaffold 透明，AppBar/卡片同透明
+        Scaffold(
+          backgroundColor: hasBg ? Colors.transparent : null,
+          body: Column(
+            children: [
+              // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
+              const ProgressBanner(),
+              Expanded(
+                child: tab == 0
+                    ? HomePage(
+                        client: client!,
+                        handler: widget.handler,
+                        connected: connected,
+                        connecting: connecting,
+                        onConnect: _connect,
+                        onDisconnect: _disconnect,
+                      )
+                    : MinePage(
+                        client: client!,
+                        handler: widget.handler,
+                        onOpenBackgroundSettings: _reloadBg,
+                      ),
+              ),
             ],
           ),
-        ],
-      ),
+          bottomNavigationBar: hasBg
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MiniBar(
+                      client: client!,
+                      onOpenPlayer: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
+                      ),
+                    ),
+                    const PlayerProgressBar(),
+                    // 背景模式下导航条透明，透出背景
+                    Theme(
+                      data: Theme.of(context).copyWith(
+                        navigationBarTheme: NavigationBarThemeData(
+                          backgroundColor: Colors.transparent,
+                        ),
+                      ),
+                      child: NavigationBar(
+                        selectedIndex: tab,
+                        onDestinationSelected: (i) => setState(() => tab = i),
+                        destinations: const [
+                          NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
+                          NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MiniBar(
+                      client: client!,
+                      onOpenPlayer: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
+                      ),
+                    ),
+                    const PlayerProgressBar(),
+                    NavigationBar(
+                      selectedIndex: tab,
+                      onDestinationSelected: (i) => setState(() => tab = i),
+                      destinations: const [
+                        NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
+                        NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+                      ],
+                    ),
+                  ],
+                ),
+        ),
+      ],
     );
   }
 

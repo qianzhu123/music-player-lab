@@ -9,6 +9,7 @@ import 'audio_handler.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
+import 'trim_editor_page.dart';
 import 'toast.dart';
 
 /// 自定义音频页（v2.9.25）：上传音频 + 裁剪片段。
@@ -301,6 +302,14 @@ class _CustomAudioPageState extends State<CustomAudioPage>
           ),
         ),
         const SizedBox(height: 12),
+        // 可视化裁剪（v2.9.27）：播放器式界面，歌词定位+循环预览
+        FilledButton.icon(
+          onPressed: (_trimSong == null || _trimming) ? null : _openVisualEditor,
+          icon: const Icon(Icons.lyrics),
+          label: const Text('可视化裁剪（看歌词选片段）'),
+        ),
+        const SizedBox(height: 12),
+        // 精确秒数微调（原表单保留）
         Row(children: [
           Expanded(
             child: TextField(
@@ -353,6 +362,18 @@ class _CustomAudioPageState extends State<CustomAudioPage>
         ),
       ],
     );
+  }
+
+  /// 打开可视化裁剪器：歌词定位 + 循环预览；确认入库后回填提示。
+  Future<void> _openVisualEditor() async {
+    final song = _trimSong;
+    if (song == null) return;
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => TrimEditorPage(
+            client: widget.client, handler: widget.handler, song: song)));
+    if (ok == true && mounted) {
+      showAppToast(context, '片段已入库，首页刷新可见');
+    }
   }
 
   Future<void> _pickSong() async {
