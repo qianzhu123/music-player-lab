@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
+import 'background_page.dart';
 import 'cache_page.dart';
 import 'custom_audio_page.dart';
 import 'home_page.dart' show SongTile;
@@ -48,7 +49,10 @@ class _StatCell extends StatelessWidget {
 class MinePage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
-  const MinePage({super.key, required this.client, required this.handler});
+  /// 背景设置改完回调 RootPage 刷新（v2.9.27）
+  final VoidCallback? onOpenBackgroundSettings;
+  const MinePage({super.key, required this.client, required this.handler,
+      this.onOpenBackgroundSettings});
 
   @override
   State<MinePage> createState() => _MinePageState();
@@ -249,6 +253,19 @@ class _MinePageState extends State<MinePage> {
                 subtitle: const Text('绑定网易云 / QQ 音乐，拉取我的歌单',
                     style: TextStyle(fontSize: 12)),
                 onTap: _openBindSheet,
+              ),
+              // 自定义背景（v2.9.27）
+              ListTile(
+                leading: const Icon(Icons.wallpaper, color: Color(0xFF7C4DFF)),
+                title: const Text('自定义背景'),
+                subtitle: const Text('选图裁剪作主界面背景，支持多张轮换/轮播',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () async {
+                  await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => BackgroundPage(
+                          onChanged: () => widget.onOpenBackgroundSettings?.call())));
+                  if (mounted) widget.onOpenBackgroundSettings?.call();
+                },
               ),
               ListTile(
                 leading: const Icon(Icons.download_for_offline,
