@@ -206,7 +206,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
           : null,
     ));
-    // 本地离线曲库优先：文件在就绝对不碰网络（系统清缓存也不影响播放）
+    _saveResumeState(positionMs: 0); // 切歌即存（防最后一秒丢失）    // 本地离线曲库优先：文件在就绝对不碰网络（系统清缓存也不影响播放）
     String? localPath;
     try {
       if (await OfflineStore.exists(song.id)) localPath = await OfflineStore.pathOf(song.id);
@@ -285,6 +285,100 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     });
   }
 
+  // ---- 播放状态持久化（v2.9.24）----------------------------------------------
+  // 强杀进程没有任何回调，所以靠「播放中持续存 + 关键节点立即存」：
+  // 1 秒心跳顺手写（内容没变不写盘）；切歌成功 / 暂停立即写。
+  // 启动时 restoreLast() 恢复队列与当前曲（暂停态），首页播放条即重现。
+
+  static const _resumeKey = 'last_playback_state_v1';
+  static const _resumeQueueMax = 200; // 队列封顶，防超长歌单把 SP 撑大
+  String? _lastSavedSig; // 内容签名：没变不写盘
+
+  /// 当前播放状态快照 → SP。positionMs<0 表示不更新进度字段（仅队列变化时用）。
+  Future<void> _saveResumeState({int positionMs = -1}) async {
+    try {
+      if (songQueue.isEmpty || index < 0 || index >= songQueue.length) return;
+      final song = songQueue[index];
+      final pos =
+          positionMs >= 0 ? positionMs : player.position.inMilliseconds;
+      final queueJson = jsonEncode(
+          songQueue.take(_resumeQueueMax).map((s) => s.toJson()).toList());
+      final sig = '$pos|${song.id}|${songQueue.length}';
+      if (sig == _lastSavedSig) return; // 静止播放时零写入
+      _lastSavedSig = sig;
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_resumeKey, jsonEncode({
+        'queue': queueJson,
+        'index': index,
+        'positionMs': pos,
+      }));
+    } catch (_) {} // 持久化失败绝不影响播放
+  }
+
+  /// 启动时恢复上次播放状态：重建队列 + 当前曲（mediaItem，驱动首页播放条
+  /// 重现），能本地播的（离线曲库/LockCaching 已缓存）带进度暂停就绪；
+  /// 纯流媒体曲只展示信息不联网。恢复后保持暂停，不自动出声。
+  Future<void> restoreLast() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_resumeKey);
+      if (raw == null) return;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final arr = jsonDecode(j['queue'] as String) as List;
+      final queue = arr
+          .map((e) => Song.fromJson(e as Map<String, dynamic>,
+              client?.server ?? '', client?.user ?? '', client?.password ?? ''))
+          .toList();
+      if (queue.isEmpty) return;
+      final idx = (j['index'] as int?) ?? 0;
+      if (idx < 0 || idx >= queue.length) return;
+      songQueue = queue;
+      index = idx;
+      queueVersion.value++;
+      final song = queue[idx];
+      mediaItem.add(MediaItem(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        duration: song.duration != null
+            ? Duration(seconds: song.duration!)
+            : null,
+        artUri: (song.coverId != null && client != null)
+            ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
+            : null,
+      ));
+      final posMs = (j['positionMs'] as int?) ?? 0;
+      // 本地可播（离线曲库优先，其次 LockCaching 落盘缓存）：加载到暂停就绪，
+      // seek 到退出时的进度；否则只展示歌曲信息，点播放走正常解析链路。
+      String? localPath;
+      try {
+        if (await OfflineStore.exists(song.id)) {
+          localPath = await OfflineStore.pathOf(song.id);
+        }
+      } catch (_) {}
+      if (localPath != null) {
+        final dur = await player.setFilePath(localPath);
+        if (posMs > 0 && dur != null && posMs < dur.inMilliseconds) {
+          await player.seek(Duration(milliseconds: posMs));
+        }
+      } else {
+        try {
+          final cached = LockCachingAudioSource(Uri.parse(song.streamUrl));
+          // 只用已落盘的缓存文件（不联网拉全量——resumed 才真播）；
+          // 缓存不存在（file.exists false）静默走展示态
+          final file = await cached.cacheFile;
+          if (await file.exists()) {
+            final dur = await player.setFilePath(file.path);
+            if (posMs > 0 && dur != null && posMs < dur.inMilliseconds) {
+              await player.seek(Duration(milliseconds: posMs));
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (_) {} // 恢复失败 = 当作无历史，正常空启动
+  }
+
   // ---- 播放统计（本地 SharedPreferences） ------------------------------------
 
   /// 计次：听满 80% 后由 _armCountListener 触发，每次播放会话 +1。
@@ -304,6 +398,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   /// 听时长心跳：播放中每秒 +1（切歌/暂停自动停）。
+  /// v2.9.24 起顺手把播放进度写进恢复快照（内容没变不写盘，静止播放零开销）。
   void _startListenTimer() {
     _listenTimer?.cancel();
     String? currentId;
@@ -324,6 +419,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       final secs = sp.getInt('listen_seconds') ?? 0;
       await sp.setInt('listen_seconds', secs + 1);
       statsVersion.value++;
+      _saveResumeState();
     });
   }
 
@@ -403,7 +499,10 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> play() async => player.play();
 
   @override
-  Future<void> pause() async => player.pause();
+  Future<void> pause() async {
+    await player.pause();
+    _saveResumeState(); // 暂停即存进度（v2.9.24 播放状态恢复）
+  }
 
   @override
   Future<void> seek(Duration position) async => player.seek(position);
