@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
+import 'progress_hub.dart';
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
 import 'toast.dart';
@@ -167,10 +168,13 @@ class _CachePageState extends State<CachePage> {
   Future<bool> _cacheOne(_PendingSong s) async {
     if (busy.contains(s.id)) return false;
     setState(() => busy.add(s.id));
+    // 全局横幅上报（v2.9.26）：单个缓存也可见
+    ProgressHub.instance.setCache(done: 0, total: 1, title: s.title);
     try {
       final url = await _resolveUrl(s);
       if (url == null || url.isEmpty) {
         if (mounted) setState(() => busy.remove(s.id));
+        ProgressHub.instance.endCache();
         return false;
       }
       final song = Song(
@@ -188,6 +192,8 @@ class _CachePageState extends State<CachePage> {
     } catch (_) {
       if (mounted) setState(() => busy.remove(s.id));
       return false;
+    } finally {
+      ProgressHub.instance.endCache();
     }
   }
 
@@ -220,6 +226,9 @@ class _CachePageState extends State<CachePage> {
     final queue = [...pending];
     for (final s in queue) {
       if (!mounted) return;
+      // 全局横幅上报（v2.9.26）：批量缓存进度屏幕最上方可见
+      ProgressHub.instance
+          .setCache(done: done + 1, total: total, title: s.title);
       final success = await _cacheOneQuiet(s);
       if (!success) failed++;
       if (mounted) {
@@ -231,6 +240,7 @@ class _CachePageState extends State<CachePage> {
     }
     if (!mounted) return;
     setState(() => busyAll = false);
+    ProgressHub.instance.endCache();
     showAppToast(context, failed == 0 ? '全部缓存完成' : '完成，$failed 首未能缓存（VIP/网络）');
   }
 

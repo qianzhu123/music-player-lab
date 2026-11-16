@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cache_page.dart';
+import 'custom_audio_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'play_stats.dart';
@@ -43,7 +44,7 @@ class _StatCell extends StatelessWidget {
   }
 }
 
-/// 我的：收藏 + 最近播放。
+/// 我的：统计 + 歌单 + 最近播放（v2.9.26 收藏退役，仅留歌单）。
 class MinePage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -54,9 +55,7 @@ class MinePage extends StatefulWidget {
 }
 
 class _MinePageState extends State<MinePage> {
-  Set<String>? starred;
   List<Song>? recent;
-  Map<String, int> playCounts = {};
   int totalPlayCount = 0;
   int listenSeconds = 0;
   bool _checkingUpdate = false; // 版本行点按查更新时转圈
@@ -69,14 +68,6 @@ class _MinePageState extends State<MinePage> {
 
   Future<void> _load() async {
     await ListStore.purgeExpired();
-    // 服务器数据（收藏）未连接时直接跳过：本地统计照常显示，
-    // 绝不等网络超时（离线秒开）。
-    Set<String> st = {};
-    if (widget.client.online) {
-      try {
-        st = await widget.client.starredIds();
-      } catch (_) {}
-    }
     // 最近播放：本地流水（PlayStats，含其他设备合并进来的），离线也可见；
     // 歌曲详情（封面/时长）从曲库缓存匹配，匹配不到的（已删歌）跳过
     final recentRaw = await PlayStats.recent();
@@ -94,9 +85,7 @@ class _MinePageState extends State<MinePage> {
     final ls = await AudioHandler.listenSeconds();
     if (mounted) {
       setState(() {
-        starred = st;
         recent = rc;
-        playCounts = pc;
         totalPlayCount = tc;
         listenSeconds = ls;
       });
@@ -140,9 +129,6 @@ class _MinePageState extends State<MinePage> {
 
   @override
   Widget build(BuildContext context) {
-    if (starred == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
     return FutureBuilder<List<TrashItem>>(
       future: ListStore.trash(),
       builder: (context, snap) {
@@ -227,12 +213,18 @@ class _MinePageState extends State<MinePage> {
                   ),
                 ),
               ),
+              // 自定义音频（v2.9.26 从搜索下载页挪入）：上传 + 裁剪片段
               ListTile(
-                leading: const Icon(Icons.favorite, color: Colors.redAccent),
-                title: Text('收藏 (${starred!.length})'),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => StarredListPage(
-                        client: widget.client, handler: widget.handler))),
+                leading: const Icon(Icons.library_music, color: Color(0xFF26A69A)),
+                title: const Text('自定义音频'),
+                subtitle: const Text('上传本地音频文件入库 / 裁剪歌曲片段',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () async {
+                  await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => CustomAudioPage(
+                          client: widget.client, handler: widget.handler)));
+                  if (mounted) _load();
+                },
               ),
               ListTile(
                 leading: const Icon(Icons.queue_music, color: Color(0xFF7C4DFF)),
@@ -279,42 +271,21 @@ class _MinePageState extends State<MinePage> {
                 },
               ),
               const Divider(),
-              const Padding(
-            padding: EdgeInsets.all(12),
-            child: Text('最近播放', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-          if (recent == null)
-            const Center(child: Padding(
-              padding: EdgeInsets.all(12),
-              child: CircularProgressIndicator()))
-          else if (recent!.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('还没有播放记录', style: TextStyle(color: Colors.grey)),
-            )
-          else
-            ...recent!.take(20).map((s) {
-              final cnt = playCounts[s.id] ?? 0;
-              return SongTile(
-                song: s,
-                client: widget.client,
-                // 播放次数只在这里展示（首页不展示）
-                trailing: cnt > 0
-                    ? Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade200,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text('$cnt次',
-                            style: TextStyle(
-                                fontSize: 11, color: Colors.grey.shade600)),
-                      )
-                    : null,
-                onTap: () => widget.handler.playNow(recent!, recent!.indexOf(s)),
-              );
-            }),
+              // 最近播放（v2.9.26 收起为一行，点进单独页看全部记录）
+              ListTile(
+                leading: const Icon(Icons.history, color: Colors.grey),
+                title: Text(recent == null
+                    ? '最近播放'
+                    : '最近播放 (${recent!.length})'),
+                subtitle: const Text('查看完整播放记录', style: TextStyle(fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => RecentPlayPage(
+                          client: widget.client, handler: widget.handler)));
+                  if (mounted) _load();
+                },
+              ),
         ],
           ),
         );
@@ -433,17 +404,20 @@ class _TrashPageState extends State<TrashPage> {
   String? _pendingPurge;
 }
 
-class StarredListPage extends StatefulWidget {
+/// 最近播放页（v2.9.26）：我的页收起为入口后的完整记录页，
+/// 按播放时间倒序展示全部（曲库内）记录 + 次数徽标。
+class RecentPlayPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
-  const StarredListPage({super.key, required this.client, required this.handler});
+  const RecentPlayPage({super.key, required this.client, required this.handler});
 
   @override
-  State<StarredListPage> createState() => _StarredListPageState();
+  State<RecentPlayPage> createState() => _RecentPlayPageState();
 }
 
-class _StarredListPageState extends State<StarredListPage> {
+class _RecentPlayPageState extends State<RecentPlayPage> {
   List<Song>? songs;
+  Map<String, int> playCounts = {};
 
   @override
   void initState() {
@@ -452,36 +426,64 @@ class _StarredListPageState extends State<StarredListPage> {
   }
 
   Future<void> _load() async {
-    final ids = await widget.client.starredIds();
-    final all = await widget.client.allSongs();
+    final recentRaw = await PlayStats.recent();
+    List<Song> rc = [];
+    try {
+      final all = await widget.client.allSongs();
+      final byId = {for (final s in all) s.id: s};
+      rc = [
+        for (final e in recentRaw)
+          if (byId['${e['id']}'] != null) byId['${e['id']}']!
+      ];
+    } catch (_) {}
+    final pc = await AudioHandler.allPlayCounts();
     if (mounted) {
-      setState(() => songs = all.where((s) => ids.contains(s.id)).toList());
+      setState(() {
+        songs = rc;
+        playCounts = pc;
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('收藏')),
+      appBar: AppBar(title: const Text('最近播放')),
       bottomNavigationBar: PlayerBottomBar(
         onOpenPlayer: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
       ),
       body: songs == null
           ? const Center(child: CircularProgressIndicator())
-          : ListView.builder(
-              itemCount: songs!.length,
-              itemBuilder: (context, i) => SongTile(
-                song: songs![i],
-                client: widget.client,
-                starred: true,
-                onStar: () async {
-                  await widget.client.unstar(songs![i].id);
-                  if (mounted) _load();
-                },
-                onTap: () => widget.handler.playNow(songs!, i),
-              ),
-            ),
+          : songs!.isEmpty
+              ? const Center(
+                  child: Text('还没有播放记录', style: TextStyle(color: Colors.grey)))
+              : ListView.builder(
+                  itemCount: songs!.length,
+                  itemBuilder: (context, i) {
+                    final s = songs![i];
+                    final cnt = playCounts[s.id] ?? 0;
+                    return SongTile(
+                      song: s,
+                      client: widget.client,
+                      trailing: cnt > 0
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade200,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text('$cnt次',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.grey.shade600)),
+                            )
+                          : null,
+                      onTap: () => widget.handler.playNow(songs!, i),
+                    );
+                  },
+                ),
     );
   }
 }

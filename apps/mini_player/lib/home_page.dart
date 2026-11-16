@@ -11,7 +11,6 @@ import 'main.dart' show ThemeChanger;
 import 'pinned_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
-import 'playlist_page.dart';
 import 'search_download.dart';
 import 'subsonic.dart';
 import 'toast.dart';
@@ -62,7 +61,10 @@ class _HomePageState extends State<HomePage> {
   Future<void> _count() async {
     try {
       final s = await widget.client.allSongs();
-      if (mounted) setState(() => localCount = s.length);
+      // 与曲库页同口径：排除回收站（隐藏）的歌，两端数字一致（v2.9.26）
+      final hidden = await ListStore.hiddenIds();
+      final visible = s.where((x) => !hidden.contains(x.id)).length;
+      if (mounted) setState(() => localCount = visible);
     } catch (_) {}
   }
 
@@ -146,6 +148,7 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.cloud_download_outlined),
             tooltip: '搜索下载新歌',
             onPressed: () async {
+              // await + 回来刷计数：下载的新歌立刻反映在「已入库 N 首」
               await Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => SearchDownloadPage(
                       client: widget.client, handler: widget.handler)));
@@ -261,7 +264,6 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   List<Song>? songs;
   String filter = '';
-  Set<String> starredIds = {};
   Set<String> pinnedIds = {}; // 置顶歌曲 id（v2.9.15，徽标展示用）
   final ScrollController _scroll = ScrollController();
   final TextEditingController _filterCtrl = TextEditingController(); // 搜索框（X 清空用）
@@ -411,14 +413,6 @@ class _LibraryPageState extends State<LibraryPage> {
     // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
     visible = await PinnedStore.apply(visible, (s) => s.id);
     if (mounted) setState(() => songs = visible);
-    // starred 离线拿不到：**先显示列表再补收藏状态**（v2.9.18：
-    // 之前在 setState 之前 await，离线时它挂 6 秒超时拖住整个列表）
-    try {
-      starredIds = await widget.client.starredIds();
-      if (mounted) setState(() {});
-    } catch (_) {
-      starredIds = {};
-    }
     // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
   }
@@ -447,22 +441,6 @@ class _LibraryPageState extends State<LibraryPage> {
     } catch (_) {}
   }
 
-  Future<void> _toggleStar(Song song) async {
-    final isStar = starredIds.contains(song.id);
-    setState(() {
-      isStar ? starredIds.remove(song.id) : starredIds.add(song.id);
-    });
-    try {
-      isStar ? await widget.client.unstar(song.id) : await widget.client.star(song.id);
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          isStar ? starredIds.add(song.id) : starredIds.remove(song.id);
-        });
-        showAppToast(context, '收藏失败，请检查网络');
-      }
-    }
-  }
   /// 按歌曲对象删除（不用下标：列表变动后下标会错位，弹窗会报错歌名）。
   void _deleteSong(Song song) {
     final list = (songs ?? []).toList();
@@ -599,8 +577,16 @@ class _LibraryPageState extends State<LibraryPage> {
                         child: SongTile(
                           song: song,
                           client: widget.client,
-                          starred: starredIds.contains(song.id),
-                          onStar: () => _toggleStar(song),
+                          // v2.9.26 收藏退役：行尾心形换成拖动手柄（ReorderableListView
+                          // 自带长按拖动，手柄只是可见提示——按手柄或长按行都能拖）
+                          trailing: ReorderableDragStartListener(
+                            index: i,
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 8),
+                              child: Icon(Icons.drag_handle,
+                                  size: 22, color: Colors.grey),
+                            ),
+                          ),
                           badges: [
                             if (pinnedIds.contains(song.id))
                               Container(
@@ -630,11 +616,6 @@ class _LibraryPageState extends State<LibraryPage> {
                           onTap: () {
                             // 直接播放，不跳详情页（详情走底部迷你条）
                             widget.handler.playNow(list, i);
-                          },
-                          onLongPress: () {
-                            // 长按行 → 加入歌单（QQ 音乐式弹层）
-                            showAddToPlaylist(context, widget.client,
-                                widget.handler, song.id);
                           },
                         ),
                       );
@@ -712,8 +693,6 @@ class SongTile extends StatelessWidget {
   final Subsonic client;
   final VoidCallback? onTap; // 可空：云歌单 VIP 行禁点用
   final VoidCallback? onLongPress;
-  final bool starred;
-  final VoidCallback? onStar;
 
   /// 覆盖默认右侧区域（收藏心）；首页不用，最近播放用来放次数徽标。
   final Widget? trailing;
@@ -729,8 +708,6 @@ class SongTile extends StatelessWidget {
       required this.client,
       required this.onTap,
       this.onLongPress,
-      this.starred = false,
-      this.onStar,
       this.trailing,
       this.coverUrlOverride,
       this.badges = const []});
@@ -775,22 +752,7 @@ class SongTile extends StatelessWidget {
         ),
         ...badges,
       ]),
-      trailing: trailing ??
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (onStar != null)
-                IconButton(
-                  icon: Icon(
-                    starred ? Icons.favorite : Icons.favorite_border,
-                    color: starred ? Colors.redAccent : Colors.grey,
-                    size: 20,
-                  ),
-                  tooltip: starred ? '取消收藏' : '收藏',
-                  onPressed: onStar,
-                ),
-            ],
-          ),
+      trailing: trailing, // v2.9.26：收藏心退役，trailing 完全由调用方决定
       onTap: onTap,
       onLongPress: onLongPress,
     );

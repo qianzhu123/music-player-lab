@@ -160,59 +160,22 @@ class _BigCover extends StatelessWidget {
   }
 }
 
-/// 播放页收藏按钮：读 Navidrome starred 状态，点击切换。
-class _FavoriteButton extends StatefulWidget {
+/// 播放页「加入歌单」按钮（v2.9.26 收藏退役后替换原收藏心）。
+class _FavoriteButton extends StatelessWidget {
   final String? songId;
   const _FavoriteButton({this.songId});
 
   @override
-  State<_FavoriteButton> createState() => _FavoriteButtonState();
-}
-
-class _FavoriteButtonState extends State<_FavoriteButton> {
-  bool? starred; // null = loading
-  String? _loadedFor;
-
-  @override
   Widget build(BuildContext context) {
-    final songId = widget.songId;
-    if (songId == null) return const SizedBox.shrink();
-    if (_loadedFor != songId) {
-      _loadedFor = songId;
-      starred = null;
-      _load(songId);
-    }
-    final client = playerHandlerRef!.client;
-    if (client == null || starred == null) {
-      return const SizedBox(height: 48, width: 48);
-    }
+    final songId = this.songId;
+    final handler = playerHandlerRef;
+    if (songId == null || handler == null) return const SizedBox.shrink();
     return IconButton(
       iconSize: 30,
-      icon: Icon(
-        starred! ? Icons.favorite : Icons.favorite_border,
-        color: starred! ? Colors.redAccent : Colors.grey.shade400,
-      ),
-      tooltip: starred! ? '取消收藏' : '收藏',
-      onPressed: () async {
-        setState(() => starred = !starred!); // optimistic
-        try {
-          starred! ? await client.star(songId) : await client.unstar(songId);
-        } catch (_) {
-          if (mounted) setState(() => starred = !starred!); // rollback
-        }
-      },
+      icon: const Icon(Icons.playlist_add, color: Colors.grey),
+      tooltip: '加入歌单',
+      onPressed: () => showAddToPlaylist(context, handler.client!, handler, songId),
     );
-  }
-
-  Future<void> _load(String songId) async {
-    final client = playerHandlerRef!.client;
-    if (client == null) return;
-    try {
-      final ids = await client.starredIds();
-      if (mounted && _loadedFor == songId) setState(() => starred = ids.contains(songId));
-    } catch (_) {
-      if (mounted && _loadedFor == songId) setState(() => starred = false);
-    }
   }
 }
 

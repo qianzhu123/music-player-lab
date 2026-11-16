@@ -3,6 +3,7 @@ import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
+import 'progress_hub.dart';
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
@@ -219,11 +220,17 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       }));
     }
     final connected = client!.online;
+    // 全局下载/缓存进度轮询（v2.9.26）：连接时开，断开即停
+    if (connected) {
+      ProgressHub.instance.startPolling(serverBase(client!.server));
+    } else {
+      ProgressHub.instance.stopPolling();
+    }
     return Scaffold(
       body: Column(
         children: [
-          // 顶部不再放横条：连接入口在首页 AppBar（下载按钮左侧），
-          // 「离线」标识显示在首页标题右侧
+          // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
+          const ProgressBanner(),
           Expanded(
             child: tab == 0
                 ? HomePage(
