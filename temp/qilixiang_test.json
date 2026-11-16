@@ -1,0 +1,45 @@
+[
+  {
+    "platform": "kuwo",
+    "rid": "493628806",
+    "name": "∆ﬂ¿Ôœ„ (∞È◊‡)",
+    "artist": "÷‹Ω‹¬◊",
+    "hasSQ": true,
+    "url": "http://car-er.kuwo.cn/b4b2767fd6ee653412cb094cf2f87197/6af9ced0/resource/30106/trackmedia/F0000035MAtm21njIZ.flac?bitrate$2000&format$flac&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "2000kflac"
+  },
+  {
+    "platform": "kuwo",
+    "rid": "171038230",
+    "name": "∆ﬂ¿Ôœ„ (Live∆¨∂Œ)",
+    "artist": "Õ˙◊––°««",
+    "hasSQ": false,
+    "url": "http://car-bj.kuwo.cn/cb5de71818ea3edf30cbd4ac55d48147/6af9ced1/gq/resource/n2/5/4/2377780189.mp3?bitrate$128&format$mp3&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "192kmp3"
+  },
+  {
+    "platform": "kuwo",
+    "rid": "423721584",
+    "name": "∆ﬂ¿Ôœ„ (∏÷«Ÿ∞Ê)",
+    "artist": "≤››ÆΩ¥◊œ",
+    "hasSQ": false,
+    "url": "http://car-er.kuwo.cn/b4b95a42d1617a729a3ebabf760d5ef2/6af9ced1/resource/30106/trackmedia/long/M500003IrVuy0DdDLR.mp3?bitrate$128&format$mp3&source$kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type$convert_url_with_sign&user$0&loginUid$",
+    "quality": "192kmp3"
+  },
+  {
+    "platform": "netease",
+    "id": 2647102754,
+    "name": "∆ﬂ¿Ôœ„ (≈Æ…˘∞Ê)",
+    "artist": "º™¿≠∂‰",
+    "url": "http://m701.music.126.net/20261115235007/9ecc43949608c05821f014f5b3b4e113/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/56518140760/43e5/5e58/e23c/9a68ada88f42f70d9d944ed5a883f4cb.mp3?vuutv=ZdIfA5XsWWHSEJ5MNN10YUMTE9JRf4f3FHVSSEaGvRxnbxyqnA0N1brYIH2rgfMl0u2Q7/KXNGR9v09Jp/NlOMXBOI899Gygg5dT7G8DfQ06Vrr9PRlY25njG26P/14+&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  },
+  {
+    "platform": "netease",
+    "id": 2712018330,
+    "name": "∆ﬂ¿Ôœ„",
+    "artist": "Xai–°∞Æ",
+    "url": "http://m801.music.126.net/20261115235008/e13418966a527dd739e9f371cd25bc68/jdymusic/obj/wo3DlMOGwrbDjj7DisKw/60393423369/b35a/c479/627c/ccf69855f9f023076200a1a87b5f779a.mp3?vuutv=ZNcYhIhuYhGOdPWU0DQuDsPsKX9cXPKl5Z306j2lDpJo6N3EyAnkDJXOI9v8DqTsyW2kS3mbGstw2QpiQPBZRLC0RFkp1qE+nSb5I8tSfqsoEuMq18vpH5x/Fi9s2pNG&cdntag=bWFyaz1vc193ZWIscXVhbGl0eV9leGhpZ2g",
+    "quality": "320kbps?"
+  }
+]
