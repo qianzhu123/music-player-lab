@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:open_filex/open_filex.dart';
 import 'audio_handler.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
@@ -138,6 +137,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     if (c == null) return; // 从未登录过：显示连接按钮页
     widget.handler.client = c;
     if (mounted) setState(() => client = c);
+    // 恢复上次播放状态（v2.9.24）：首页播放条重现退出时的歌与进度（暂停态）。
+    // 放在 client 赋值后——恢复需要 client 拼 stream URL/封面地址。
+    widget.handler.restoreLast();
     // 冷启动也检查更新：查更新只走 45330 更新端口，与「是否连接」无关，
     // 离线状态下（未点连接）也要能收到新版本提示
     _checkUpdateIfDue(c.server);
@@ -331,77 +333,6 @@ class _LoginPageState extends State<LoginPage> {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 「发现新版本」弹窗：下载（带进度）→ 拉起系统安装器。
-class UpdateDialog extends StatefulWidget {
-  final UpdateInfo info;
-  const UpdateDialog({super.key, required this.info});
-
-  @override
-  State<UpdateDialog> createState() => _UpdateDialogState();
-}
-
-class _UpdateDialogState extends State<UpdateDialog> {
-  double? progress; // null = not started
-  String? err;
-
-  Future<void> _install() async {
-    setState(() {
-      progress = 0;
-      err = null;
-    });
-    try {
-      final path = await downloadApk(widget.info.apkUrl, (got, total) {
-        if (total > 0 && mounted) setState(() => progress = got / total);
-      });
-      if (!mounted) return;
-      setState(() => progress = 1);
-      await OpenFilex.open(path, type: 'application/vnd.android.package-archive');
-      if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      if (mounted) setState(() {
-        err = '下载失败：$e';
-        progress = null;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('发现新版本 ${widget.info.versionName}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.info.notes.isNotEmpty) Text(widget.info.notes),
-          if (progress != null) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: progress),
-            const SizedBox(height: 4),
-            Text(progress! < 1 ? '下载中 ${(progress! * 100).toStringAsFixed(0)}%' : '下载完成，请确认安装',
-                style: const TextStyle(fontSize: 12, color: Colors.grey)),
-          ],
-          if (err != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(err!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('下次再说'),
-        ),
-        FilledButton(
-          onPressed: progress == null ? _install : null,
-          child: const Text('立即更新'),
-        ),
-      ],
     );
   }
 }

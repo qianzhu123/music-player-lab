@@ -14,7 +14,7 @@ import 'player_bottom_bar.dart';
 import 'playlist_page.dart';
 import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
-import 'updater.dart' show kAppVersionName;
+import 'updater.dart' show kAppVersionName, manualCheckUpdate;
 
 String _fmtDuration(int secs) {
   if (secs < 60) return '$secs秒';
@@ -59,6 +59,7 @@ class _MinePageState extends State<MinePage> {
   Map<String, int> playCounts = {};
   int totalPlayCount = 0;
   int listenSeconds = 0;
+  bool _checkingUpdate = false; // 版本行点按查更新时转圈
 
   @override
   void initState() {
@@ -150,13 +151,26 @@ class _MinePageState extends State<MinePage> {
           appBar: AppBar(title: const Text('我的')),
           body: ListView(
             children: [
-              // 版本号 + 连接状态行（v2.9.7）
+              // 版本号 + 连接状态行（v2.9.7）；v2.9.24 起点按 = 手动检查更新
               ListTile(
                 dense: true,
-                leading: const Icon(Icons.info_outline, color: Colors.grey),
+                onTap: _checkingUpdate
+                    ? null
+                    : () => manualCheckUpdate(context, widget.client.server,
+                        setBusy: (b) {
+                          if (mounted) setState(() => _checkingUpdate = b);
+                        }),
+                leading: _checkingUpdate
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.info_outline, color: Colors.grey),
                 title: const Text('Mini Player',
                     style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text('v$kAppVersionName',
+                subtitle: Text(_checkingUpdate
+                    ? '正在检查更新…'
+                    : 'v$kAppVersionName（点按检查更新）',
                     style: const TextStyle(fontSize: 12)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,

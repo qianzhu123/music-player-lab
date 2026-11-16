@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'toast.dart';
 
 /// Self-hosted update check.
 ///
@@ -23,10 +26,10 @@ class UpdateInfo {
 
 /// Baked-in versionCode. Keep in sync with pubspec.yaml `version: X.Y.Z+N`.
 /// (package_info_plus hung/threw in release builds, so we avoid it here.)
-const int kAppVersionCode = 45;
+const int kAppVersionCode = 46;
 
 /// Baked-in versionName. Keep in sync with pubspec.yaml `version: X.Y.Z+N`.
-const String kAppVersionName = '2.9.23';
+const String kAppVersionName = '2.9.24';
 
 /// Returns [UpdateInfo] when the server hosts a newer version, else null.
 /// updateUrlBase is derived from the Navidrome server address: same host,
@@ -77,5 +80,100 @@ Future<String> downloadApk(String url, void Function(int, int) onProgress) async
     return dest.path;
   } finally {
     client.close();
+  }
+}
+
+/// 手动「检查更新」入口（v2.9.24，「我的」页版本行点击触发）。
+/// busy 回调驱动按钮转圈；有新版弹 [UpdateDialog]，已是最新弹 toast。
+Future<void> manualCheckUpdate(
+  BuildContext context,
+  String navidromeServer, {
+  void Function(bool)? setBusy,
+}) async {
+  setBusy?.call(true);
+  final info = await checkForUpdate(navidromeServer);
+  setBusy?.call(false);
+  if (!context.mounted) return;
+  if (info == null) {
+    showAppToast(context, '已是最新版本');
+    return;
+  }
+  if (!context.mounted) return;
+  showDialog(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => UpdateDialog(info: info),
+  );
+}
+
+/// 「发现新版本」弹窗：下载（带进度）→ 拉起系统安装器。
+/// （v2.9.24 自 main.dart 下沉至此：mine_page 与 main 共用，避免循环 import。）
+class UpdateDialog extends StatefulWidget {
+  final UpdateInfo info;
+  const UpdateDialog({super.key, required this.info});
+
+  @override
+  State<UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<UpdateDialog> {
+  double? progress; // null = not started
+  String? err;
+
+  Future<void> _install() async {
+    setState(() {
+      progress = 0;
+      err = null;
+    });
+    try {
+      final path = await downloadApk(widget.info.apkUrl, (got, total) {
+        if (total > 0 && mounted) setState(() => progress = got / total);
+      });
+      if (!mounted) return;
+      setState(() => progress = 1);
+      await OpenFilex.open(path, type: 'application/vnd.android.package-archive');
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) setState(() {
+        err = '下载失败：$e';
+        progress = null;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('发现新版本 ${widget.info.versionName}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.info.notes.isNotEmpty) Text(widget.info.notes),
+          if (progress != null) ...[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(value: progress),
+            const SizedBox(height: 4),
+            Text(progress! < 1 ? '下载中 ${(progress! * 100).toStringAsFixed(0)}%' : '下载完成，请确认安装',
+                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          ],
+          if (err != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(err!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('下次再说'),
+        ),
+        FilledButton(
+          onPressed: progress == null ? _install : null,
+          child: const Text('立即更新'),
+        ),
+      ],
+    );
   }
 }

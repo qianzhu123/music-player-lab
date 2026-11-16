@@ -334,7 +334,9 @@ class Song {
       coverId: s['coverArt'] as String?,
       duration: s['duration'] as int?,
       created: s['created'] as String?,
-      streamUrl: stream,
+      // v2.9.24 播放状态恢复：队列序列化时带出的懒解析直链优先（云占位曲），
+      // 没有时回退按当前登录信息拼标准 stream URL
+      streamUrl: (s['streamUrl'] as String?) ?? stream,
     );
   }
 
@@ -346,5 +348,7 @@ class Song {
         if (coverId != null) 'coverArt': coverId,
         if (duration != null) 'duration': duration,
         if (created != null) 'created': created,
+        if (streamUrl.isNotEmpty && !streamUrl.contains('stream.view'))
+          'streamUrl': streamUrl, // 云占位曲懒解析出的直链（恢复播放态用）
       };
 }
