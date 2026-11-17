@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart' show AudioHandler;
+import 'confirm_dialog.dart';
 import 'home_page.dart' show SongTile;
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
@@ -199,6 +200,10 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   Set<String> added = {}; // 已成功入库（本次会话内）
   Map<String, Song> localBySongKey = {}; // 「标题|歌手」小写 -> 本地 Song
   Set<String> cachedIds = {}; // 已缓存到手机的云曲 id（v2.9.15）
+  // 整单离线（v2.9.31）：批量把整张歌单缓存到手机 + 预取歌词
+  bool offlining = false;
+  int offDone = 0, offTotal = 0, offFailed = 0;
+  String offCur = '';
 
   /// 跳全屏播放页（共享底部迷你条入口）。
   void _openPlayer() {
@@ -336,6 +341,98 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
         showAppToast(context, '缓存失败：$e');
       }
     }
+  }
+
+  /// 整单离线（v2.9.31）：批量把整张歌单缓存到手机（OfflineStore）+
+  /// 逐首预取歌词写进歌词缓存（subsonic.lyrics 自带 SP 缓存）。
+  /// 用户不必每首都点开播放一遍——离线也能播全单、看全部歌词。
+  /// 已缓存/已在本地曲库的自动跳过（本地曲库的歌歌词由播放时拉取，
+  /// 这里只处理未入库的云曲）。串行执行，进度实时展示。
+  Future<void> _offlineWholePlaylist() async {
+    if (offlining) return;
+    final list = tracks ?? [];
+    if (list.isEmpty) return;
+    // 待处理 = 未入曲库 且 未缓存到手机 的；已在曲库的只预取歌词
+    final pending = [
+      for (final t in list)
+        if (_localSong(t) == null &&
+            !cachedIds.contains('cloud_${widget.platform}_${t['id']}'))
+          t
+    ];
+    final libSongs = [
+      for (final t in list)
+        if (_localSong(t) != null) _localSong(t)!
+    ];
+    final ok = await showConfirmDialog(
+      context,
+      title: '整张歌单离线？',
+      content: pending.isEmpty
+          ? '全部歌曲都已在本地或已缓存，将只预取歌词（${libSongs.length} 首）。'
+          : '未缓存 ${pending.length} 首将下载到手机；已在曲库的 ${libSongs.length} 首'
+              '预取歌词。完成后断网也能播放整张歌单、查看歌词。',
+      icon: Icons.download_for_offline,
+      confirmText: '开始离线',
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      offlining = true;
+      offDone = 0;
+      offTotal = pending.length + libSongs.length;
+      offFailed = 0;
+      offCur = '';
+    });
+    // ① 已在曲库的歌：预取歌词（写进歌词缓存，离线可看；音频已在服务器/手机）
+    for (final s in libSongs) {
+      if (!mounted) return;
+      setState(() {
+        offCur = s.title;
+        offDone++;
+      });
+      try {
+        await widget.client.lyrics(s.id);
+      } catch (_) {}
+    }
+    // ② 未缓存的云曲：解直链 → 下载到手机
+    for (final t in pending) {
+      if (!mounted) return;
+      final sid = '${t['id']}';
+      final title = '${t['title']}';
+      setState(() {
+        offCur = title;
+        offDone++;
+      });
+      try {
+        // ① 解直链（服务端三级兜底）
+        final url = await _previewUrl(widget.platform, sid, title, '${t['artist']}');
+        if (url == null || url.isEmpty) {
+          offFailed++;
+          continue;
+        }
+        // ② 下载到手机（id=cloud_<platform>_<sid>，播放时 exists 检查天然命中）
+        final song = Song(
+          id: 'cloud_${widget.platform}_$sid',
+          title: title,
+          artist: '${t['artist']}',
+          album: '${t['album'] ?? ''}',
+          streamUrl: url,
+        );
+        final failed = await OfflineStore.downloadAll([song], (_, __, ___) {});
+        if (failed != 0) {
+          offFailed++;
+          continue;
+        }
+        if (mounted) {
+          setState(() => cachedIds.add('cloud_${widget.platform}_$sid'));
+        }
+      } catch (_) {
+        offFailed++;
+      }
+    }
+    if (!mounted) return;
+    setState(() => offlining = false);
+    showAppToast(context, offFailed == 0
+        ? '整单离线完成，断网也可播放与看歌词'
+        : '离线完成：$offFailed 首解不出音源（VIP/版权）');
   }
 
   /// 从占位 Song 的 id（cloud_<platform>_<sid>）解直链。
@@ -537,7 +634,21 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.pname, overflow: TextOverflow.ellipsis)),
+      appBar: AppBar(
+        title: Text(widget.pname, overflow: TextOverflow.ellipsis),
+        actions: [
+          // 整单离线（v2.9.31）：整张歌单缓存到手机，不必每首播一遍
+          IconButton(
+            tooltip: '整单离线（缓存到手机+歌词）',
+            icon: offlining
+                ? const SizedBox(
+                    width: 18, height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.download_for_offline_outlined),
+            onPressed: offlining ? null : _offlineWholePlaylist,
+          ),
+        ],
+      ),
       bottomNavigationBar: PlayerBottomBar(onOpenPlayer: _openPlayer),
       body: tracks == null
           ? const Center(child: CircularProgressIndicator())
@@ -557,6 +668,24 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
                     ],
                   ),
                 ),
+                // 整单离线进度条（v2.9.31）
+                if (offlining)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        LinearProgressIndicator(
+                            value: offTotal > 0 ? offDone / offTotal : null),
+                        const SizedBox(height: 2),
+                        Text('离线中 $offDone/$offTotal · $offCur',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 11, color: Colors.grey.shade500)),
+                      ],
+                    ),
+                  ),
                 Expanded(
                   child: RefreshIndicator(
                     onRefresh: _load,

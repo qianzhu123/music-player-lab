@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
@@ -110,10 +109,36 @@ class ThemeChanger extends InheritedWidget {
       oldWidget.mode != mode;
 }
 
-/// 基础主题（v2.9.29）：
-/// ① 页面转场换 iOS 式水平滑动——Material 3 默认缩放转场在动画期间
-/// 会垫一层不透明底色，把自定义背景盖住（表现为「先闪原背景再显背景」）；
-/// Cupertino 滑动转场整页平移，动画期间背景始终透出。
+/// 淡入式页面转场（v2.9.31）：新页面渐显，旧页面保持静止渐隐。
+/// 不做水平位移（透明页滑动会互相透出=「折叠」），也不垫底色（会盖背景）。
+class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _FadePageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context,
+      Animation<double> animation, Animation<double> secondaryAnimation,
+      Widget child) {
+    // 新页面：淡入 + 轻微上移（有层次但不横移）
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOut);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.02),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// 基础主题（v2.9.31）：
+/// ① 页面转场用淡入渐隐（FadeUpwards 思路的自定义渐变）：Material 3 默认
+/// 缩放转场动画期间垫不透明底色盖背景（v2.9.29 的问题）；v2.9.29 换的
+/// iOS 滑动转场虽不垫色，但两个透明页面同时平移时内容互相透出，
+/// 看起来像「折叠叠层」（v2.9.31 用户截图）——淡入转场页面不发生位移，
+/// 旧页面渐隐新页面渐显，两个问题都不沾。
 /// ② 对话框/底部弹层统一圆角+悬浮阴影，脱离系统默认灰盒样式。
 ThemeData _baseTheme(Brightness brightness) {
   final colorScheme = ColorScheme.fromSeed(
@@ -121,10 +146,11 @@ ThemeData _baseTheme(Brightness brightness) {
   return ThemeData(
     colorScheme: colorScheme,
     useMaterial3: true,
-    pageTransitionsTheme: const PageTransitionsTheme(
+    pageTransitionsTheme: PageTransitionsTheme(
       builders: {
-        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        // 淡入转场：页面不位移（无滑动叠层）、不垫底色（背景不闪）
+        TargetPlatform.android: _FadePageTransitionsBuilder(),
+        TargetPlatform.iOS: _FadePageTransitionsBuilder(),
       },
     ),
     dialogTheme: DialogThemeData(
