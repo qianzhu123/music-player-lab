@@ -256,20 +256,62 @@ class Subsonic {
 
   /// 同步歌词（毫秒时间戳行）。无歌词/解析失败返回空表。
   /// Navidrome 0.64+ 支持 OpenSubsonic getLyricsBySongId（.lrc 已解析成结构化行）。
+  /// v2.9.30 起带 SP 缓存（lyrics_cache_json）：在线拉到即存，离线/失败读缓存，
+  /// 歌词看过一次后离线也能看。
   Future<List<({int startMs, String text})>> lyrics(String songId) async {
-    final r = await _get('getLyricsBySongId.view', {'id': songId});
-    final resp = _unwrap(r);
-    final structured = resp['lyricsList']?['structuredLyrics'] as List? ?? [];
-    if (structured.isEmpty) return [];
-    final sl = structured[0] as Map<String, dynamic>;
-    final lines = sl['line'] as List? ?? [];
-    return lines
-        .whereType<Map<String, dynamic>>()
-        .map((l) => (
-              startMs: (l['start'] ?? 0) as int,
-              text: (l['value'] ?? '') as String,
-            ))
-        .toList();
+    final sp = await SharedPreferences.getInstance();
+    Future<List<({int startMs, String text})>> readCache() async {
+      try {
+        final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
+            as Map<String, dynamic>;
+        final arr = m[songId] as List?;
+        if (arr == null) return [];
+        return arr
+            .whereType<Map<String, dynamic>>()
+            .map((l) => (
+                  startMs: (l['start'] ?? 0) as int,
+                  text: (l['value'] ?? '') as String,
+                ))
+            .toList();
+      } catch (_) {
+        return [];
+      }
+    }
+
+    List<({int startMs, String text})> fetched = [];
+    try {
+      final r = await _get('getLyricsBySongId.view', {'id': songId});
+      final resp = _unwrap(r);
+      final structured = resp['lyricsList']?['structuredLyrics'] as List? ?? [];
+      if (structured.isNotEmpty) {
+        final sl = structured[0] as Map<String, dynamic>;
+        final lines = sl['line'] as List? ?? [];
+        fetched = lines
+            .whereType<Map<String, dynamic>>()
+            .map((l) => (
+                  startMs: (l['start'] ?? 0) as int,
+                  text: (l['value'] ?? '') as String,
+                ))
+            .toList();
+        // 写缓存（整表封顶 400 首，超了丢最早的）
+        try {
+          final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
+              as Map<String, dynamic>;
+          m[songId] = [
+            for (final l in fetched) {'start': l.startMs, 'value': l.text}
+          ];
+          while (m.length > 400) {
+            m.remove(m.keys.first);
+          }
+          await sp.setString('lyrics_cache_json', jsonEncode(m));
+        } catch (_) {}
+      }
+    } catch (_) {
+      // 网络失败：读缓存兜底（离线仍可看）
+      return readCache();
+    }
+    if (fetched.isEmpty) return readCache(); // 在线也没歌词：缓存里可能有
+    return fetched;
   }
 
   // ---- persisted settings -------------------------------------------------

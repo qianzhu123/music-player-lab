@@ -52,6 +52,7 @@ def eapi_search(kw: str, limit: int = 10) -> list[dict]:
             # pop 0-100 热度（正版原曲通常 100，翻唱/翻制 60-80）：
             # /search 排序与「正版原曲」徽标的数据源
             "hot": int(float(s.get("pop") or 0)),
+            "duration": (int(s["dt"]) // 1000) if s.get("dt") else None,  # ms->s
         })
     return out
 

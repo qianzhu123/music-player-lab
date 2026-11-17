@@ -100,6 +100,7 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
                 "title": s.get("name"),
                 "artist": ",".join(x.get("name", "") for x in s.get("singers", [])),
                 "album": ((s.get("albums") or [{}])[0].get("name") if s.get("albums") else ""),
+                "duration": _mmss_to_secs(s.get("length") or ""),
             }
         )
     # 热度标注（区分同名翻唱/盗版）：搜索接口不带计数，逐条查详情。
@@ -111,9 +112,23 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
             r["hot"] = int(op.get("playNum") or 0)      # 播放数
             r["likes"] = int(op.get("thumbNum") or 0)   # 点赞数
             r["copyrightType"] = m.get("_copyrightType")
+            if not r.get("duration"):
+                r["duration"] = _mmss_to_secs(m.get("length") or "")
         except Exception:
             pass
     return out
+
+
+def _mmss_to_secs(text):
+    """Parse "00:04:30" / "04:30" into seconds; None on failure."""
+    try:
+        parts = [int(x) for x in text.split(":") if x != ""]
+        secs = 0
+        for x in parts:
+            secs = secs * 60 + x
+        return secs or None
+    except Exception:
+        return None
 
 
 def migu_meta(copyright_id: str) -> dict:
@@ -131,6 +146,7 @@ def migu_meta(copyright_id: str) -> dict:
         "album": r.get("album") or "",
         "cover": ((r.get("albumImgs") or [{}])[0].get("img") if r.get("albumImgs") else ""),
         "lrc_url": r.get("lrcUrl") or "",
+        "length": r.get("length") or "",            # "00:04:57"（search 时长标注用）
         "_opNum": r.get("opNumItem") or {},         # 播放/点赞等计数（search 热度标注用）
         "_copyrightType": r.get("copyrightType"),   # 版权类型（正版/翻唱区分用）
         "formats": [

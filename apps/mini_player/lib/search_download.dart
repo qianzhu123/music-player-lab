@@ -25,8 +25,9 @@ class _SearchResult {
   final String provider, id, title, artist, album;
   final bool vip;
   final int? hot; // 热度：netease=popularity(0-100)，migu=播放数
+  final int? duration; // 秒（服务端搜索透出）
   _SearchResult(this.provider, this.id, this.title, this.artist, this.album,
-      this.vip, this.hot);
+      this.vip, this.hot, this.duration);
 }
 
 class _SearchDownloadPageState extends State<SearchDownloadPage> {
@@ -39,6 +40,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   // 下载进度：jobKey -> (已下载字节, 总字节|null)
   Map<String, (int, int?)> progress = {};
   Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
+  final Set<String> _toastNames = {}; // 同一首只 toast 一次
   Timer? _poll;
   // 上次搜索的关键词（下拉刷新重搜用）
   String _lastQuery = '';
@@ -78,6 +80,13 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         }
         if (map[k] == 'done' && !_doneAt.containsKey(k)) {
           _doneAt[k] = DateTime.now();
+          // 完成 moment：toast 告知已入库（v2.9.30）
+          final name = '${item['name']}';
+          if (mounted && !_toastNames.contains(name)) {
+            _toastNames.add(name);
+            showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
+            Future.delayed(const Duration(seconds: 95), () => _toastNames.remove(name));
+          }
         }
       }
       progress = prog;
@@ -116,6 +125,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (item['album'] ?? '') as String,
           (item['fee'] == 1 || item['fee'] == 8),
           (item['hot'] as num?)?.toInt(),
+          (item['duration'] as num?)?.toInt(),
         ));
       }
       if (mounted) setState(() => results = out);
@@ -134,12 +144,17 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     }
   }
 
+  static String _durText(int? secs) {
+    if (secs == null || secs <= 0) return '';
+    return ' · ${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
+  }
+
   Future<void> _download(_SearchResult r) async {
     final jobKey = '${r.provider}:${r.id}';
     // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
     if (jobs[jobKey] == 'downloading') return;
     setState(() => jobs[jobKey] = 'downloading');
-    showAppToast(context, '已提交下载：${r.title}');
+    showAppToast(context, '正在下载到本地曲库：${r.title}（完成后回首页可见）');
     try {
       final resp = await http.post(
         Uri.parse('$_base/download'),
@@ -265,7 +280,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 14)),
                           subtitle: Text(
-                              '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge · ${r.provider}',
+                              '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge${_durText(r.duration)} · ${r.provider}',
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                   fontSize: 11,

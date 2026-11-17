@@ -367,21 +367,28 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         children: [
           // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
           const ProgressBanner(),
+          // IndexedStack 保活两个 tab（v2.9.30）：三元重建每次切换都
+          // 全量 rebuild+异步加载（转圈闪烁=用户说的「切换不流畅」）；
+          // 保活后只在首次进入加载，切回来即显。
           Expanded(
-            child: tab == 0
-                ? HomePage(
-                    client: client!,
-                    handler: widget.handler,
-                    connected: connected,
-                    connecting: connecting,
-                    onConnect: _connect,
-                    onDisconnect: _disconnect,
-                  )
-                : MinePage(
-                    client: client!,
-                    handler: widget.handler,
-                    onOpenBackgroundSettings: _reloadBg,
-                  ),
+            child: IndexedStack(
+              index: tab,
+              children: [
+                HomePage(
+                  client: client!,
+                  handler: widget.handler,
+                  connected: connected,
+                  connecting: connecting,
+                  onConnect: _connect,
+                  onDisconnect: _disconnect,
+                ),
+                MinePage(
+                  client: client!,
+                  handler: widget.handler,
+                  onOpenBackgroundSettings: _reloadBg,
+                ),
+              ],
+            ),
           ),
         ],
       ),
