@@ -424,8 +424,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   static Future<int> totalPlayCount() async {
-    final sp = await SharedPreferences.getInstance();
-    return sp.getInt('total_play_count') ?? 0;
+    // v2.9.30：权威账本是 PlayStats（ps_total_plays，80% 规则 + 多设备合并）。
+    // 旧键 total_play_count 被一次性清除过且早已停写，读它永远不动。
+    return await PlayStats.totalPlays();
   }
 
   /// 累计收听时长（秒）。
@@ -443,10 +444,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   static Future<Map<String, int>> allPlayCounts() async {
-    final sp = await SharedPreferences.getInstance();
-    final counts = sp.getString('play_counts_json');
-    if (counts == null) return {};
-    return (jsonDecode(counts) as Map<String, dynamic>).cast<String, int>();
+    // v2.9.30：同 totalPlayCount，改读 PlayStats 权威账本（ps_plays）
+    return PlayStats.allPlays();
   }
 
   void scrobble(String id) => client?.scrobble(id);

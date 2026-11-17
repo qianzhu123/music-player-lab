@@ -41,6 +41,7 @@ def netease_search(keyword: str, limit: int = 10) -> list[dict]:
                 "artist": "/".join(a["name"] for a in s.get("artists", [])),
                 "album": s.get("album", {}).get("name", ""),
                 "fee": s.get("fee"),
+                "duration": (s["duration"] // 1000) if s.get("duration") else None,  # ms->s
             }
         )
     # 热度标注（区分同名翻唱/非正版）：song/detail 批量拿 popularity(0-100)，

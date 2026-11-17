@@ -58,6 +58,7 @@ def kuwo_search(kw: str, limit: int = 10) -> list[dict]:
             "album": re.sub(r"<[^>]+>", "", it.get("ALBUMNAME") or it.get("ALBUM") or ""),
             "fee": 0,
             "hasSQ": "bitrate:2000" in minfo or "bitrate:999" in minfo,
+            "duration": int(it.get("DURATION") or 0) or None,  # seconds
         })
     return out
 
