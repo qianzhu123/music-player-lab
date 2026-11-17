@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cloud_page.dart';
+import 'confirm_dialog.dart';
 import 'list_store.dart';
 import 'main.dart' show ThemeChanger;
 import 'pinned_store.dart';
@@ -630,26 +631,15 @@ class _LibraryPageState extends State<LibraryPage> {
                               const Icon(Icons.delete, color: Colors.white),
                         ),
                         confirmDismiss: (_) async {
-                          // 正中心确认框：删除前必须确认
+                          // 统一确认弹窗（v2.9.29）：遮罩可点关闭
                           final song = list[i];
-                          return await showDialog<bool>(
-                            context: context,
-                            barrierDismissible: false,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('删除这首歌？'),
-                              content: Text('「${song.title}」将移入回收站，30 天内可在「我的」中恢复。'),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(ctx).pop(false),
-                                  child: const Text('取消'),
-                                ),
-                                TextButton(
-                                  onPressed: () => Navigator.of(ctx).pop(true),
-                                  child: const Text('删除',
-                                      style: TextStyle(color: Colors.redAccent)),
-                                ),
-                              ],
-                            ),
+                          return showConfirmDialog(
+                            context,
+                            title: '删除这首歌？',
+                            content: '「${song.title}」将移入回收站，30 天内可在「我的」中恢复。',
+                            icon: Icons.delete_outline,
+                            confirmText: '删除',
+                            danger: true,
                           );
                         },
                         onDismissed: (_) => _deleteSong(list[i]),

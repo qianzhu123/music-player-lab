@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'background_page.dart';
 import 'cache_page.dart';
+import 'confirm_dialog.dart';
 import 'custom_audio_page.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
@@ -848,22 +849,12 @@ class _BindSheetState extends State<_BindSheet> {
     }
     // 已绑定：二次确认，防重复登录覆盖
     final name = platform == 'netease' ? '网易云音乐' : 'QQ 音乐';
-    showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('$name已绑定'),
-        content: const Text('当前账号已登录。重新登录会覆盖绑定（换账号用），要继续吗？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('重新登录'),
-          ),
-        ],
-      ),
+    showConfirmDialog(
+      context,
+      title: '$name已绑定',
+      content: '当前账号已登录。重新登录会覆盖绑定（换账号用），要继续吗？',
+      icon: Icons.sync,
+      confirmText: '重新登录',
     ).then((go) {
       if (go == true && mounted) {
         Navigator.of(context).pop();

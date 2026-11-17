@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'confirm_dialog.dart';
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'progress_hub.dart';
@@ -200,21 +201,13 @@ class _CachePageState extends State<CachePage> {
   /// 批量缓存全部未缓存（串行，VIP 解不出的计入失败）。
   Future<void> _cacheAll() async {
     if (busyAll || pending.isEmpty) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('缓存全部未缓存歌曲？'),
-        content: Text('共 ${pending.length} 首未缓存（含网易云/QQ 歌单），'
-            '只缓存到手机，不会加入本地曲库。VIP 解不出音源的会跳过。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('开始缓存')),
-        ],
-      ),
+    final ok = await showConfirmDialog(
+      context,
+      title: '缓存全部未缓存歌曲？',
+      content: '共 ${pending.length} 首未缓存（含网易云/QQ 歌单），'
+          '只缓存到手机，不会加入本地曲库。VIP 解不出音源的会跳过。',
+      icon: Icons.download_for_offline,
+      confirmText: '开始缓存',
     );
     if (ok != true || !mounted) return;
     setState(() {

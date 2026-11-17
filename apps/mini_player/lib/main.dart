@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
@@ -56,15 +57,8 @@ class _MiniPlayerAppState extends State<MiniPlayerApp> {
       onChange: _setThemeMode,
       child: MaterialApp(
         title: 'Mini Player',
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6750FF)),
-          useMaterial3: true,
-        ),
-        darkTheme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFF6750FF), brightness: Brightness.dark),
-          useMaterial3: true,
-        ),
+        theme: _baseTheme(Brightness.light),
+        darkTheme: _baseTheme(Brightness.dark),
         themeMode: _themeMode,
         // 自定义背景（v2.9.28 治本）：挂 MaterialApp.builder——
         // 位于 Navigator 之下、所有路由（含推入的曲库/歌单等子页面）
@@ -114,6 +108,44 @@ class ThemeChanger extends InheritedWidget {
   @override
   bool updateShouldNotify(covariant ThemeChanger oldWidget) =>
       oldWidget.mode != mode;
+}
+
+/// 基础主题（v2.9.29）：
+/// ① 页面转场换 iOS 式水平滑动——Material 3 默认缩放转场在动画期间
+/// 会垫一层不透明底色，把自定义背景盖住（表现为「先闪原背景再显背景」）；
+/// Cupertino 滑动转场整页平移，动画期间背景始终透出。
+/// ② 对话框/底部弹层统一圆角+悬浮阴影，脱离系统默认灰盒样式。
+ThemeData _baseTheme(Brightness brightness) {
+  final colorScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF6750FF), brightness: brightness);
+  return ThemeData(
+    colorScheme: colorScheme,
+    useMaterial3: true,
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      },
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: colorScheme.surface,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: colorScheme.inverseSurface,
+      contentTextStyle: TextStyle(color: colorScheme.onInverseSurface),
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+    ),
+  );
 }
 
 /// 背景层：全屏图片 + 半透明 scrim 压暗保可读。
