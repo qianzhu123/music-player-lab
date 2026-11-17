@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'audio_handler.dart';
+import 'confirm_dialog.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'playlist_store.dart';
@@ -289,18 +290,15 @@ class _PlaylistListPageState extends State<PlaylistListPage> {
                         icon: const Icon(Icons.delete_outline, size: 20),
                         tooltip: '删除歌单',
                         onPressed: () async {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('删除歌单？'),
-                              content: Text('「${p.name}」将被删除（歌曲本身不受影响）'),
-                              actions: [
-                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-                                TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('删除')),
-                              ],
-                            ),
+                          final ok = await showConfirmDialog(
+                            context,
+                            title: '删除歌单？',
+                            content: '「${p.name}」将被删除（歌曲本身不受影响）',
+                            icon: Icons.delete_outline,
+                            confirmText: '删除',
+                            danger: true,
                           );
-                          if (ok == true) {
+                          if (ok) {
                             await PlaylistStore.delete(p.id);
                             _load();
                           }

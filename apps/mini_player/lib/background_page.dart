@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'background_store.dart';
+import 'confirm_dialog.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'toast.dart';
@@ -67,19 +68,13 @@ class _BackgroundPageState extends State<BackgroundPage> {
   Future<void> _delete(int i) async {
     final b = _bg;
     if (b == null) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除这张背景？'),
-        content: const Text('将从手机删除该图片，不可恢复。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除', style: TextStyle(color: Colors.redAccent)),
-          ),
-        ],
-      ),
+    final ok = await showConfirmDialog(
+      context,
+      title: '删除这张背景？',
+      content: '将从手机删除该图片，不可恢复。',
+      icon: Icons.delete_outline,
+      confirmText: '删除',
+      danger: true,
     );
     if (ok != true) return;
     await b.removeAt(i);
