@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import ingest  # noqa: E402  (reuse search/download/tag pipeline)
+import provider_jay  # noqa: E402  (Jay Chou catalog via ctfile, v2.9.31)
 import qr_login as qrl  # noqa: E402  (QR scan login for netease MUSIC_U)
 
 LIB = ROOT / "library"
@@ -745,13 +746,44 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
                 _jobs[key]["total"] = total
 
     tried = set()
-    order = [provider] + [s for s in ("kuwo", "eapi", "migu", "netease", "gdstudio")
-                          if s != provider]
+    order = [provider] + [s for s in ("jay", "kuwo", "eapi", "migu", "netease",
+                                      "gdstudio") if s != provider]
     for src in order:
         if src in tried:
             continue
         tried.add(src)
         try_pick = pick if src == provider else None
+        if src == "jay":
+            # jay 源不走 ingest（ctfile zip/单曲直链特殊流程）；
+            # 换源进来时按标题重新搜 jay 目录
+            if try_pick is None:
+                try:
+                    hits = provider_jay.jay_search(
+                        f"{pick.get('title', '')} {pick.get('artist', '')}", 5)
+                except Exception:
+                    continue
+                want_t = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
+                                          pick.get("title") or "").strip())
+                try_pick = next(
+                    (r for r in hits
+                     if _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
+                                         r.get("title") or "").strip()) == want_t),
+                    None)
+            if try_pick is None:
+                continue
+            try:
+                if try_pick["id"].startswith("s:"):
+                    dest = provider_jay.jay_download_single(try_pick, LIB,
+                                                            on_progress=_prog)
+                else:
+                    dest = provider_jay.jay_download_album_track(try_pick, LIB,
+                                                                 on_progress=_prog)
+                if dest:
+                    print(f"[job {key}] saved via jay: {dest.name}")
+                    return dest
+            except Exception as e:
+                print(f"[job {key}] jay failed: {e}")
+            continue
         if try_pick is None:
             # 换源：重新搜同名曲，按评分挑最像的
             kw = f"{pick.get('title', '')} {pick.get('artist', '')}".strip()
@@ -1073,9 +1105,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "kw required"})
                 return
             out = []
-            for source in ("kuwo", "eapi", "migu", "netease", "gdstudio"):
+            for source in ("jay", "kuwo", "eapi", "migu", "netease", "gdstudio"):
                 try:
-                    results = ingest.PROVIDERS[source]["search"](kw, 8)
+                    if source == "jay":
+                        results = provider_jay.jay_search(kw, 8)
+                        # 目录索引匹配的是纯歌名；kw 带歌手名时去噪再试一次
+                        if not results and "周杰伦" in kw:
+                            results = provider_jay.jay_search(
+                                kw.replace("周杰伦", "").strip(), 8)
+                    else:
+                        results = ingest.PROVIDERS[source]["search"](kw, 8)
                 except Exception as e:
                     print(f"[search {source}] {e}")
                     results = []
@@ -1201,6 +1240,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "via": "gdstudio"})
             except Exception as e:
                 self._send(500, {"error": f"qq->gd download failed: {e}"})
+            return
+        if provider == "jay":
+            # jay 源：id 即目录索引键（s:<fid> / a:<dir>|<title>），无需 re-search
+            try:
+                hit = provider_jay.jay_search(body.get("kw", ""), 20)
+            except Exception as e:
+                self._send(500, {"error": f"jay search failed: {e}"})
+                return
+            pick = next((r for r in hit if r["id"] == song_id), None)
+            if pick is None:
+                self._send(404, {"error": "song not found in jay catalog"})
+                return
+            key = _job_key(provider, song_id)
+            with _lock:
+                if key in _jobs and _jobs[key]["state"] == "downloading":
+                    self._send(200, {"ok": True, "already": True})
+                    return
+                _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}",
+                              "state": "downloading"}
+            threading.Thread(target=_run_download, args=(provider, pick),
+                             daemon=True).start()
+            self._send(200, {"ok": True})
             return
         if provider not in ingest.PROVIDERS or not song_id:
             self._send(400, {"error": "provider/id required"})

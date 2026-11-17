@@ -27,3 +27,4 @@ temp/updater_server.log
 
 # runtime state (server order persistence)
 temp/server_order.json
+jay_cache/

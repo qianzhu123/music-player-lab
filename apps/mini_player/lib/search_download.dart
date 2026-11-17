@@ -41,6 +41,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Map<String, (int, int?)> progress = {};
   Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
   final Set<String> _toastNames = {}; // 同一首只 toast 一次
+  final Set<String> _failedToasted = {}; // 失败只 toast 一次
   Timer? _poll;
   // 上次搜索的关键词（下拉刷新重搜用）
   String _lastQuery = '';
@@ -86,6 +87,17 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
             _toastNames.add(name);
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
             Future.delayed(const Duration(seconds: 95), () => _toastNames.remove(name));
+          }
+        }
+        // 失败 moment：明确 toast（v2.9.31）——之前失败只是状态变回
+        // 下载按钮，用户完全不知道下载过/失败了什么
+        if (map[k] == 'failed' && !_failedToasted.contains(k)) {
+          _failedToasted.add(k);
+          final name = '${item['name']}';
+          if (mounted) {
+            showAppToast(context, '「$name」下载失败：五个音源都没有可用的完整版'
+                '（VIP/版权限制），可换别的版本搜索');
+            Future.delayed(const Duration(seconds: 95), () => _failedToasted.remove(k));
           }
         }
       }
@@ -163,6 +175,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       ).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
         setState(() => jobs[jobKey] = 'failed');
+        if (mounted) {
+          showAppToast(context, '提交下载失败（服务返回 ${resp.statusCode}），请确认已连接电脑');
+        }
       }
     } catch (e) {
       if (mounted) {
