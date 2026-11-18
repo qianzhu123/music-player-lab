@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,8 +28,69 @@ class _SearchResult {
   final bool vip;
   final int? hot; // 热度：netease=popularity(0-100)，migu=播放数
   final int? duration; // 秒（服务端搜索透出）
+  final String pic; // 封面 URL（v2.9.34：各源搜索透出，空则显示图标）
+  final String artistPic; // kuwo 无专辑图时的歌手图兜底
   _SearchResult(this.provider, this.id, this.title, this.artist, this.album,
-      this.vip, this.hot, this.duration);
+      this.vip, this.hot, this.duration,
+      {this.pic = '', this.artistPic = ''});
+}
+
+/// 结果行封面（v2.9.34）：专辑图 > 歌手图 > 源色唱片图标；
+/// 右下角小角标标音源缩写（多源同名结果一眼可辨）。
+class _ResultCover extends StatelessWidget {
+  final _SearchResult r;
+  const _ResultCover({required this.r});
+
+  static const _short = {
+    'migu': '咪', 'netease': '网', 'eapi': '网', 'kuwo': '酷',
+    'jay': 'J', 'gdstudio': 'G',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final url = r.pic.isNotEmpty ? r.pic : r.artistPic;
+    final badge = _short[r.provider] ?? '?';
+    return Stack(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: url.isNotEmpty
+              ? CachedNetworkImage(
+                  imageUrl: url,
+                  width: 48, height: 48, fit: BoxFit.cover,
+                  errorWidget: (_, __, ___) => Container(
+                    width: 48, height: 48,
+                    color: _SearchDownloadPageState._providerColor(r.provider)
+                        .withValues(alpha: 0.15),
+                    child: Icon(Icons.album,
+                        size: 30,
+                        color: _SearchDownloadPageState._providerColor(r.provider)),
+                  ),
+                )
+              : Container(
+                  width: 48, height: 48,
+                  color: _SearchDownloadPageState._providerColor(r.provider)
+                      .withValues(alpha: 0.15),
+                  child: Icon(Icons.album,
+                      size: 30,
+                      color: _SearchDownloadPageState._providerColor(r.provider)),
+                ),
+        ),
+        Positioned(
+          right: 0, bottom: 0,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+            decoration: BoxDecoration(
+              color: Colors.black54,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(badge,
+                style: const TextStyle(fontSize: 8, color: Colors.white)),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _SearchDownloadPageState extends State<SearchDownloadPage> {
@@ -52,13 +114,21 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Set<String> _pendingBook = {};
   static const _doneBookKey = 'download_done_book_v1';
   static const _pendingBookKey = 'download_pending_book_v1';
+  // ---- 搜索历史 + 联想（v2.9.34）----
+  List<String> _history = []; // 新的在前，去重
+  static const _historyKey = 'search_history_v1';
+  List<Map<String, String>> _suggestions = []; // [{text,type}]
+  Timer? _suggestDebounce;
+  final FocusNode _kwFocus = FocusNode();
 
   @override
   void initState() {
     super.initState();
     _loadBooks();
+    _loadHistory();
     _pollStatus();
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => _pollStatus());
+    kw.addListener(_onKwChanged);
   }
 
   Future<void> _loadBooks() async {
@@ -85,6 +155,70 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     } catch (_) {}
   }
 
+  // ---- 搜索历史（v2.9.34，浏览器式）----
+  Future<void> _loadHistory() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      _history = (jsonDecode(sp.getString(_historyKey) ?? '[]') as List)
+          .cast<String>();
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _saveHistory() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_historyKey, jsonEncode(_history));
+    } catch (_) {}
+  }
+
+  /// 成功搜索后记入历史（最新在前，去重，保留 20 条）。
+  void _recordHistory(String q) {
+    _history.removeWhere((x) => x == q);
+    _history.insert(0, q);
+    if (_history.length > 20) _history = _history.sublist(0, 20);
+    _saveHistory();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _removeHistory(String q) async {
+    _history.removeWhere((x) => x == q);
+    await _saveHistory();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _clearHistory() async {
+    _history = [];
+    await _saveHistory();
+    if (mounted) setState(() {});
+  }
+
+  // ---- 搜索联想（v2.9.34，服务端 /suggestions，网易 suggest 接口）----
+  void _onKwChanged() {
+    setState(() {}); // 刷新清空按钮显隐
+    _suggestDebounce?.cancel();
+    final q = kw.text.trim();
+    if (q.isEmpty) {
+      _suggestions = [];
+      return;
+    }
+    _suggestDebounce = Timer(const Duration(milliseconds: 350), () => _fetchSuggestions(q));
+  }
+
+  Future<void> _fetchSuggestions(String q) async {
+    try {
+      final r = await http
+          .get(Uri.parse('$_base/suggestions?kw=${Uri.encodeQueryComponent(q)}'))
+          .timeout(const Duration(seconds: 5));
+      final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      final list = (j['suggestions'] as List? ?? [])
+          .map((e) => {'text': '${e['text']}', 'type': '${e['type']}'})
+          .toList();
+      // 竞态防护：只接受当前关键词的结果
+      if (mounted && kw.text.trim() == q) setState(() => _suggestions = list);
+    } catch (_) {}
+  }
+
   /// 下载服务地址：和 Navidrome 同一台电脑，端口 45332。
   String get _base {
     final u = Uri.parse(widget.client.server);
@@ -94,6 +228,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   @override
   void dispose() {
     _poll?.cancel();
+    _suggestDebounce?.cancel();
+    _kwFocus.dispose();
     super.dispose();
   }
 
@@ -154,7 +290,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     final q = kw.text.trim();
     if (q.isEmpty) return;
     _lastQuery = q;
-    setState(() {
+    _recordHistory(q);
+    _suggestions = [];
+    if (mounted) setState(() {
       searching = true;
       err = null;
       results = null;
@@ -175,6 +313,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (item['fee'] == 1 || item['fee'] == 8),
           (item['hot'] as num?)?.toInt(),
           (item['duration'] as num?)?.toInt(),
+          pic: (item['pic'] ?? '') as String,
+          artistPic: (item['artist_pic'] ?? '') as String,
         ));
       }
       if (mounted) setState(() => results = out);
@@ -197,6 +337,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     if (secs == null || secs <= 0) return '';
     return ' · ${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
   }
+
+  /// 各源音源色（v2.9.34）：无图时唱片图标的着色 + 图片加载失败角标
+  static Color _providerColor(String p) => switch (p) {
+        'migu' => Colors.teal,
+        'netease' => Colors.redAccent,
+        'eapi' => Colors.red.shade300,
+        'kuwo' => const Color(0xFFFFA000),
+        'jay' => const Color(0xFF7C4DFF),
+        _ => Colors.blueGrey,
+      };
 
   Future<void> _download(_SearchResult r) async {
     final jobKey = '${r.provider}:${r.id}';
@@ -250,9 +400,10 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                 Expanded(
                   child: TextField(
                     controller: kw,
+                    focusNode: _kwFocus,
                     decoration: InputDecoration(
                       prefixIcon: const Icon(Icons.search),
-                      hintText: '歌名 / 歌手（咪咕 + 网易云）',
+                      hintText: '歌名 / 歌手 / 关键词',
                       isDense: true,
                       border: const OutlineInputBorder(),
                       // 有内容才显示 X：点击清空搜索框
@@ -263,11 +414,11 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                               tooltip: '清空',
                               onPressed: () {
                                 kw.clear();
+                                _suggestions = [];
                                 setState(() {}); // 隐藏 X
                               },
                             ),
                     ),
-                    onChanged: (_) => setState(() {}), // 文本变化时刷新 X 显隐
                     onSubmitted: (_) => _search(),
                   ),
                 ),
@@ -283,6 +434,29 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(err!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ),
+          // 联想/历史浮层（v2.9.34）：有联想显示联想；无联想且输入框聚焦时
+          // 显示历史（浏览器式：最多 5 行可见可滑，单条右侧删除）
+          if (kw.text.trim().isNotEmpty && _suggestions.isNotEmpty)
+            _SuggestPanel(
+              suggestions: _suggestions,
+              onPick: (text) {
+                kw.text = text;
+                kw.selection = TextSelection.fromPosition(
+                    TextPosition(offset: text.length));
+                _suggestions = [];
+                _search();
+              },
+            )
+          else if (kw.text.trim().isEmpty && _history.isNotEmpty && _kwFocus.hasFocus)
+            _HistoryPanel(
+              history: _history,
+              onPick: (q) {
+                kw.text = q;
+                _search();
+              },
+              onRemove: _removeHistory,
+              onClear: _clearHistory,
             ),
           Expanded(
             child: results == null
@@ -399,10 +573,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                         }
                         return ListTile(
                           dense: true,
-                          leading: Icon(
-                            r.provider == 'migu' ? Icons.album : Icons.music_note,
-                            color: r.provider == 'migu' ? Colors.teal : Colors.redAccent,
-                          ),
+                          // v2.9.34：结果行带封面（各源搜索透出 pic）；
+                          // kuwo 部分行无专辑图 → 歌手图兜底 → 源色唱片图标
+                          leading: _ResultCover(r: r),
                           title: Text(r.title,
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 14)),
@@ -422,6 +595,121 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 搜索联想浮层（v2.9.34）：服务端网易 suggest，点一条直接搜。
+/// 歌手/歌名/专辑分行展示（歌手行有人形图标，一眼可辨）。
+class _SuggestPanel extends StatelessWidget {
+  final List<Map<String, String>> suggestions;
+  final ValueChanged<String> onPick;
+  const _SuggestPanel({required this.suggestions, required this.onPick});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      elevation: 4,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final s in suggestions)
+            ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              leading: Icon(
+                s['type'] == 'artist'
+                    ? Icons.person
+                    : s['type'] == 'album'
+                        ? Icons.album
+                        : Icons.music_note,
+                size: 20,
+                color: Colors.grey.shade500,
+              ),
+              title: Text(s['text'] ?? '',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13)),
+              trailing: const Icon(Icons.north_west,
+                  size: 13, color: Colors.grey),
+              onTap: () => onPick(s['text'] ?? ''),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 搜索历史面板（v2.9.34，浏览器式）：最多 5 行可见、可滑动看全部，
+/// 单条右侧删除按钮，右上角清空全部。
+class _HistoryPanel extends StatelessWidget {
+  final List<String> history;
+  final ValueChanged<String> onPick;
+  final ValueChanged<String> onRemove;
+  final VoidCallback onClear;
+  const _HistoryPanel({
+    required this.history,
+    required this.onPick,
+    required this.onRemove,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const SizedBox(width: 8),
+                const Icon(Icons.history, size: 16, color: Colors.grey),
+                const SizedBox(width: 4),
+                Text('搜索历史',
+                    style: TextStyle(
+                        fontSize: 12, color: Colors.grey.shade600)),
+                const Spacer(),
+                TextButton(
+                  onPressed: onClear,
+                  style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      visualDensity: VisualDensity.compact),
+                  child: Text('清空',
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.grey.shade500)),
+                ),
+              ],
+            ),
+            // 最多 5 行可见（约 5×44），其余滑动
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 5 * 44),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: history.length,
+                itemBuilder: (context, i) => ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  title: Text(history[i],
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13)),
+                  onTap: () => onPick(history[i]),
+                  trailing: IconButton(
+                    icon: Icon(Icons.close,
+                        size: 16, color: Colors.grey.shade400),
+                    tooltip: '删除该记录',
+                    onPressed: () => onRemove(history[i]),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

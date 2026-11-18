@@ -56,6 +56,32 @@ _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 _PASSCODE = "1024"
 _FFMPEG = "ffmpeg"
 
+# Album art for search rows (v2.9.34): Jay covers come from local library's
+# already-ingested copies (Navidrome), keyed by folder "artist - album" naming.
+_jay_cover_cache: dict[str, str] = {}
+
+
+def _jay_cover(title: str, album: str = "") -> str:
+    """Find an existing library file of the same song/album and return its
+    Navidrome cover URL. Empty when nothing ingested yet (app shows icon)."""
+    key = f"{title}|{album}"
+    if key in _jay_cover_cache:
+        return _jay_cover_cache[key]
+    url = ""
+    try:
+        import download_server as _ds  # reuse nav query (avoids dup code)
+        base = _ds._nav_songs_base()
+        for kw in ([f"周杰伦 {album}"] if album else []) + [f"周杰伦 {title}"]:
+            hits = _ds._nav_search(kw, 1)
+            if hits and hits[0].get("coverArt"):
+                sid = hits[0]["id"]
+                url = f"{base}/rest/getCoverArt.view?u=admin&p=admin123&v=1.16.1&c=mini_player&id={sid}&size=300"
+                break
+    except Exception:
+        url = ""
+    _jay_cover_cache[key] = url
+    return url
+
 # ---------------------------------------------------------------- protocol ----
 
 
@@ -274,7 +300,7 @@ def _load_index() -> dict[str, list[dict]]:
                 idx.setdefault(_norm(title), []).append({
                     "provider": "jay", "id": f"s:{m.group(1)}",
                     "title": title, "artist": "周杰伦", "album": "单曲",
-                    "link": link})
+                    "link": link, "pic": _jay_cover(title)})
             continue
         album_link = v.get("album_link")
         if isinstance(album_link, list):
@@ -289,7 +315,7 @@ def _load_index() -> dict[str, list[dict]]:
             idx.setdefault(_norm(t), []).append({
                 "provider": "jay", "id": f"a:{dirname}|{t}",
                 "title": t, "artist": "周杰伦", "album": album,
-                "link": album_link})
+                "link": album_link, "pic": _jay_cover(t, album)})
     _norm_cache = idx
     return idx
 

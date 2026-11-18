@@ -100,6 +100,10 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
                 "title": s.get("name"),
                 "artist": ",".join(x.get("name", "") for x in s.get("singers", [])),
                 "album": ((s.get("albums") or [{}])[0].get("name") if s.get("albums") else ""),
+                # album art (v2.9.34): imgItems sizeType 02 = 300px-ish
+                "pic": next((im["img"] for im in (s.get("imgItems") or [])
+                             if im.get("imgSizeType") == "02"),
+                            (s.get("imgItems") or [{}])[-1].get("img", "")),
                 "duration": _mmss_to_secs(s.get("length") or ""),
             }
         )

@@ -48,6 +48,9 @@ def eapi_search(kw: str, limit: int = 10) -> list[dict]:
             "title": s.get("name") or "",
             "artist": ",".join(a.get("name", "") for a in (s.get("ar") or [])),
             "album": (s.get("al") or {}).get("name") or "",
+            # album art for search rows (v2.9.34): al.picUrl comes free in
+            # cloudsearch payload — no extra request needed
+            "pic": (s.get("al") or {}).get("picUrl") or "",
             "fee": s.get("fee", 0),
             # pop 0-100 热度（正版原曲通常 100，翻唱/翻制 60-80）：
             # /search 排序与「正版原曲」徽标的数据源

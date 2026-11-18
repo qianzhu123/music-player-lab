@@ -15,8 +15,10 @@ class LyricLine {
 
 /// 播放页歌词：Navidrome getLyricsBySongId 拉取（.lrc 已由服务端解析），
 /// positionStream 驱动当前行高亮 + 自动滚动（用户拖动后 4s 内不抢滚动）。
-/// v2.9.33：非当前行行尾显示时间徽标（如 ▶ 00:52），点击跳转到该句；
-/// 当前行放大加粗（参考 QQ 音乐样式），徽标只在非当前行显示。
+/// v2.9.34：时间徽标只在「屏幕中下的固定提示行」上显示一条（悬停行），
+/// 不再每行都挂——滚动停在哪儿，那一行就是可点跳转的提示行。
+/// 全行统一左对齐（v2.9.33 的「当前行左对齐+其余居中」混排会导致
+/// 行内容左右横跳、视觉上像整片左移出屏）。
 class LyricsView extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -33,12 +35,26 @@ class _LyricsViewState extends State<LyricsView> {
   final ScrollController _scroll = ScrollController();
   int _curLine = -1;
   DateTime _userScrollUntil = DateTime.now(); // 手动滚动后暂停自动跟滚动
+  // 悬停行（时间徽标挂在这一行上）：滚动停止后按视口位置计算
+  double? _idleScrollOffset;
 
   @override
   void initState() {
     super.initState();
     widget.handler.mediaItem.listen(_onMediaChanged);
     _posSub = widget.handler.player.positionStream.listen(_onPosition);
+    // 滚动停止后计算悬停行——时间徽标只在停稳后出现（v2.9.34 定案）
+    _scroll.addListener(_onScrollChanged);
+  }
+
+  void _onScrollChanged() {
+    if (!mounted || !_scroll.hasClients) return;
+    final scrolling = _scroll.position.isScrollingNotifier.value;
+    if (scrolling) {
+      if (_idleScrollOffset != null) setState(() => _idleScrollOffset = null);
+    } else if (_idleScrollOffset != _scroll.offset) {
+      _updateIdleLine();
+    }
   }
 
   @override
@@ -55,6 +71,7 @@ class _LyricsViewState extends State<LyricsView> {
       lines = null;
       _loadedFor = id;
       _curLine = -1;
+      _idleScrollOffset = null;
     });
     _load(id);
   }
@@ -93,7 +110,28 @@ class _LyricsViewState extends State<LyricsView> {
           .clamp(0.0, _scroll.position.maxScrollExtent);
       _scroll.animateTo(target,
           duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+      setState(() => _idleScrollOffset = null); // 跟滚中隐藏徽标
     }
+  }
+
+  /// 滚动停止后：记录当前偏移（时间徽标按它落到固定屏幕位置的行上）。
+  /// 提示位置固定在屏幕「歌词中间靠下一点」（视口 62% 高度处），
+  /// 滚到哪行，徽标就落到那行——屏幕位置恒定，符合 v2.9.34 定案。
+  void _updateIdleLine() {
+    if (!mounted || lines == null || !_scroll.hasClients) return;
+    setState(() => _idleScrollOffset = _scroll.offset);
+  }
+
+  /// 悬停行 index（由固定屏幕位置反推）；-1 = 无。
+  int get _idleLine {
+    final ls = lines;
+    final off = _idleScrollOffset;
+    if (ls == null || off == null || !_scroll.hasClients) return -1;
+    final h = _scroll.position.viewportDimension;
+    final idx = ((off + h * 0.62 - 120) / _lineH).floor(); // 120 = 上下 padding
+    if (idx < 0 || idx >= ls.length) return -1;
+    if (idx == _curLine) return -1; // 当前行不加徽标（高亮即提示）
+    return idx;
   }
 
   /// 跳到第 i 句：seek 到该行起始时间，并给一点自动滚动豁免前的余量。
@@ -101,6 +139,7 @@ class _LyricsViewState extends State<LyricsView> {
     final ls = lines;
     if (ls == null || i < 0 || i >= ls.length) return;
     _userScrollUntil = DateTime.now().add(const Duration(seconds: 2));
+    setState(() => _idleScrollOffset = null); // 跳转后徽标隐藏，跟滚到位再算
     await widget.handler.seek(Duration(milliseconds: ls[i].startMs));
   }
 
@@ -136,12 +175,16 @@ class _LyricsViewState extends State<LyricsView> {
           itemCount: ls.length,
           itemBuilder: (context, i) {
             final active = i == _curLine;
+            // v2.9.34：时间徽标只挂悬停行（屏幕固定位置停住的那一行），
+            // 不再每行都挂。行内容全行左对齐（居中/左对齐混排左右横跳
+            // 就是「大量左移出屏」的观感来源）。
+            final showChip = i == _idleLine;
             final row = Row(
               children: [
                 Expanded(
                   child: Text(
                     ls[i].text,
-                    textAlign: active ? TextAlign.left : TextAlign.center,
+                    textAlign: TextAlign.left,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -151,8 +194,7 @@ class _LyricsViewState extends State<LyricsView> {
                     ),
                   ),
                 ),
-                // 时间徽标：仅非当前行显示，点击跳转到该句
-                if (!active)
+                if (showChip)
                   _TimeChip(startMs: ls[i].startMs, onTap: () => _jumpTo(i)),
               ],
             );

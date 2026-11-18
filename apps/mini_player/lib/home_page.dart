@@ -158,9 +158,13 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
-        children: [
+      body: RefreshIndicator(
+        // 首页下拉刷新（v2.9.34）：重拉曲库计数（下载入库后回首页下拉即见）
+        onRefresh: _count,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+          children: [
           _EntryCard(
             icon: Icons.library_music,
             color: const Color(0xFF7C4DFF),
@@ -203,7 +207,8 @@ class _HomePageState extends State<HomePage> {
                       platform: 'qq')));
             },
           ),
-        ],
+          ],
+        ),
       ),
     );
   }
