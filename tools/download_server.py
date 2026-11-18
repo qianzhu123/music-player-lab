@@ -442,10 +442,15 @@ def _quality_score(kw: str, r: dict) -> float:
     else:
         score -= 300  # 标题完全不沾边（搜七里香返回宁夏这类）——基本是噪声
     # ③ 歌手匹配：期望歌手全词出现在 artist 里（cover 通常换人）；
-    #    标题全等 + 歌手命中是正版原曲的定式，组合再加成（压过满热度翻唱）
+    #    标题全等 + 歌手命中是正版原曲的定式，组合再加成（压过满热度翻唱）。
+    #    ⚠️ 仿冒频道坑：歌手「包含」期望名不够——「周杰伦音乐汇」这类仿冒
+    #    频道包含「周杰伦」却会拿满分。按分隔符（,/&、）拆段：期望歌手与某段
+    #    **全等**才给满加成（真合作曲也拆段命中）；仅整体包含只给零头。
     if want_artist and want_artist in artist:
-        score += 250
-        if want_title and title_clean_n == want_title:
+        artist_parts = [p for p in re.split(r"[,/&、]", artist) if p]
+        exact_hit = want_artist in artist_parts
+        score += 250 if exact_hit else 60
+        if want_title and title_clean_n == want_title and exact_hit:
             score += 150
     # ④ 坏标记重罚（标题/歌手/专辑任一命中都算）
     blob = title + artist + _norm_txt(r.get("album") or "")
@@ -808,9 +813,12 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
                 if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
                     continue
                 # 歌手也要对得上（cover 换人时不收）：主歌手名必须出现，
-                # 分隔符差异（,/、&）不拦
+                # 分隔符差异（,/、&）不拦。⚠️ 仿冒频道坑：「周杰伦音乐汇」
+                # 包含「周杰伦」——仅包含不行，须**全等**（或主歌手在多歌手
+                # 串里的某个分段上全等）才收。
                 ra = _norm_txt(r.get("artist") or "")
-                if want_a_parts and not any(p in ra for p in want_a_parts[:1]):
+                ra_parts = [p for p in re.split(r"[,/&、]", ra) if p]
+                if want_a_parts and want_a_parts[0] not in ra_parts:
                     continue
                 try_pick = r
                 break

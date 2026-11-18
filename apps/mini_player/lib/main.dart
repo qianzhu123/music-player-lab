@@ -278,11 +278,24 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     widget.handler.playError.value = null;
   }
 
-  /// 回前台：已连接时静默检查更新。未连接不打扰（连接是显式动作）。
+  /// 回前台：已连接时静默 ping 复核 + 检查更新。
+  /// 实测坑：锁屏/WiFi 切换回来后 online 标志还是 true 但链路已死，
+  /// 请求全挂超时；这里静默复核，死了就自动回连（不弹转圈）。
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.resumed && client != null) {
       _checkUpdateIfDue(client!.server);
+      final c = client!;
+      if (c.online || await Subsonic.wasConnected()) {
+        final ok = await c.ping();
+        if (ok) {
+          if (mounted && !c.online) setState(() => c.online = true);
+        } else if (c.online && mounted) {
+          // 标记在线但 ping 不通：降级到离线态（横幅可手点重连），
+          // 避免后续每个请求都傻等超时
+          setState(() => c.online = false);
+        }
+      }
     }
   }
 
@@ -311,11 +324,14 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   }
 
   /// 手动连接：ping 成功才算连上（offline 标志消除），成功后顺带检查更新。
+  /// ping 失败自动重试一次：手机 WiFi 刚恢复时路由表/ARP 还在重新协商，
+  /// 第一发常超时，立即重试就能过（用户实测"退出重进就连上了"即此因）。
   Future<void> _connect() async {
     final c = client;
     if (c == null || connecting) return;
     setState(() => connecting = true);
-    final ok = await c.ping();
+    bool ok = await c.ping();
+    if (!ok) ok = await c.ping(); // 一次重试，覆盖 WiFi 重协商窗口
     if (!mounted) return;
     setState(() => connecting = false);
     if (ok) {

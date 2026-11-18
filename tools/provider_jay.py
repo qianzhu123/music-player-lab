@@ -175,6 +175,80 @@ def http_download(url: str, dest: Path, on_progress=None, size_hint: int = 0) ->
     raise OSError(f"download kept failing after retries ({done} bytes)")
 
 
+# ------------------------------------------------------------------ lyrics ----
+
+def fetch_lrc(title: str, artist: str = "周杰伦") -> str:
+    """Fetch timed lyrics for a Jay track.
+
+    Jay's ctfile repo ships audio only — no lyric files. Netease search API
+    hides Jay originals (copyright), so go through migu first (carries the
+    Jay catalog with lrc_url), netease lyric-by-id only as fallback.
+    Returns lrc text or "" (never raises)."""
+    # ① migu: search -> resource meta -> lrc_url
+    try:
+        for r in _migu_search(f"{artist} {title}")[:5]:
+            t = re.sub(r"（[^）]*）|\([^)]*\)", "",
+                       (r.get("title") or "")).strip()
+            if t != title:
+                continue
+            m = _migu_meta(r["id"])
+            url = m.get("lrc_url")
+            if not url:
+                continue
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            txt = urllib.request.urlopen(req, timeout=15).read().decode(
+                "utf-8", "replace")
+            if txt.strip():
+                return txt
+    except Exception as e:
+        print(f"[jay] migu lyric path failed for {title}: {e}")
+    # ② netease lyric API (works for non-gated catalogs)
+    try:
+        def get(url: str) -> bytes:
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            return urllib.request.urlopen(req, timeout=15).read()
+        q = urllib.parse.urlencode({"s": f"{artist} {title}", "type": 1,
+                                    "limit": 5})
+        d = json.loads(get(f"https://music.163.com/api/search/get?{q}"))
+        songs = (d.get("result") or {}).get("songs") or []
+        if not songs:
+            return ""
+        pick = songs[0]
+        det = json.loads(get(
+            f"https://music.163.com/api/song/lyric?id={pick['id']}&lv=1&tv=-1"))
+        return (det.get("lrc") or {}).get("lyric") or ""
+    except Exception as e:
+        print(f"[jay] lyric fetch failed for {title}: {e}")
+        return ""
+
+
+def _migu_search(kw: str) -> list[dict]:
+    """Minimal migu search (title/id only) for the lyric path."""
+    import ingest  # reuse its headers/parsing
+    url = ("https://pd.musicapp.migu.cn/MIGUM3.0/v1.0/content/search_all.do"
+           "?isCopyright=0&isCorrect=0&text=" + urllib.parse.quote(kw)
+           + '&pageNo=1&searchSwitch={"song":1}')
+    d = ingest.http_json(url, {"User-Agent": ingest.UA_MOBILE,
+                               "Referer": "https://m.music.migu.cn/"})
+    out = []
+    for s in (d.get("songResultData") or {}).get("result", []) or []:
+        cid = s.get("copyrightId")
+        if cid:
+            out.append({"id": str(cid), "title": s.get("name") or ""})
+    return out
+
+
+def _migu_meta(copyright_id: str) -> dict:
+    """Minimal migu resource meta (lrc_url only) for the lyric path."""
+    import ingest
+    url = ("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do"
+           f"?needSimple=00&resourceType=2&copyrightId={copyright_id}")
+    d = ingest.http_json(url, {"User-Agent": ingest.UA_MOBILE,
+                               "Referer": "https://m.music.migu.cn/"})
+    r = (d.get("resource") or [{}])[0]
+    return {"lrc_url": r.get("lrcUrl") or ""}
+
+
 # ------------------------------------------------------------------ index ----
 
 _norm_cache: dict[str, list[dict]] | None = None
@@ -354,9 +428,58 @@ def _zip_track_index(zf) -> dict[str, str]:
     return mapping
 
 
+def _zip_cue_index(zf) -> dict[str, tuple[float, float]]:
+    """Track-number -> (start_sec, end_sec) from the zip's .cue sheet.
+
+    Single-WAV albums (whole disc image + cue) carry per-track INDEX times:
+      TRACK 06 AUDIO / TITLE "枫" / INDEX 01 21:55:27
+    INDEX format MM:SS:FF where FF is 75ths of a second; end = next track's
+    INDEX 01 (or INDEX 00 gap start), last track runs to disc end."""
+    cues = {}
+    cue_name = next((n for n in zf.namelist() if n.rsplit("/", 1)[-1].lower()
+                     .endswith(".cue")), None)
+    if not cue_name:
+        return cues
+    try:
+        raw = zf.read(cue_name, pwd=_PASSCODE.encode())
+    except Exception:
+        try:
+            raw = zf.read(cue_name)
+        except Exception:
+            return cues
+    for enc in ("gb18030", "utf-8", "utf-16"):
+        try:
+            txt = raw.decode(enc)
+            break
+        except Exception:
+            txt = raw.decode("utf-8", "replace")
+    tracks: list[tuple[int, str | None, float]] = []  # (no, title, start_sec)
+    cur_no, cur_title = 0, None
+    for line in txt.splitlines():
+        m = re.match(r'\s*TRACK\s+(\d+)\s+AUDIO', line)
+        if m:
+            cur_no, cur_title = int(m.group(1)), None
+            continue
+        m = re.match(r'\s*TITLE\s+"([^"]*)"', line)
+        if m and cur_no:
+            cur_title = m.group(1)
+            continue
+        m = re.match(r'\s*INDEX\s+01\s+(\d+):(\d+):(\d+)', line)
+        if m and cur_no:
+            sec = int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3)) / 75.0
+            tracks.append((cur_no, cur_title, sec))
+            cur_no = 0
+    tracks.sort(key=lambda t: t[2])
+    for i, (no, title, start) in enumerate(tracks):
+        end = tracks[i + 1][2] if i + 1 < len(tracks) else 0.0  # 0 = to disc end
+        cues[str(no)] = (start, end)
+    return cues
+
+
 def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
                    meta: dict) -> Path | None:
-    """Extract matching track from zip, convert to 320k mp3, tag, return dest."""
+    """Extract matching track from zip, convert to 320k mp3, tag, return dest.
+    Handles both per-track files and single-WAV+CUE disc images."""
     out_dir.mkdir(parents=True, exist_ok=True)
     want = _norm(title)
     dest = out_dir / f"周杰伦 - {sanitize(title)}.mp3"
@@ -375,6 +498,7 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
         if _norm(stem) == want:
             member = name
             break
+    num_map = None
     if member is None:
         # loose match: title contained in stem
         for name in zf.namelist():
@@ -405,6 +529,15 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
                     if t and _norm(t) == want:
                         member = n
                         break
+        if member is None and len(audio) == 1:
+            # single-WAV disc image: whole album in one file, split by cue
+            no = rev.get(want)
+            if no is not None:
+                span = _zip_cue_index(zf).get(str(no))
+                if span:
+                    print(f"[jay] cue split: track {no} {span[0]:.2f}-{span[1] or 'end'}")
+                    return _extract_cue_span(zf, audio[0], span, title, out_dir,
+                                             meta, dest)
     if member is None:
         print(f"[jay] track not found in zip: {title}")
         return None
@@ -435,6 +568,43 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
     return dest
 
 
+def _extract_cue_span(zf, member: str, span: tuple[float, float],
+                      title: str, out_dir: Path, meta: dict, dest: Path) -> Path | None:
+    """Extract one track from a single-WAV disc image via cue times.
+    Streams the (huge, encrypted) wav member out, then ffmpeg cuts the span."""
+    start, end = span
+    tmp = out_dir / f"_jay_tmp_{os.getpid()}_{sanitize(title)}{Path(member).suffix}"
+    try:
+        with zf.open(member, pwd=_PASSCODE.encode()) as src, open(tmp, "wb") as dst:
+            while True:
+                chunk = src.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        cmd = [_FFMPEG, "-y"]
+        if start > 0:
+            cmd += ["-ss", f"{start:.3f}"]
+        cmd += ["-i", str(tmp)]
+        if end > start:
+            cmd += ["-to", f"{end - start:.3f}"]
+        cmd += ["-codec:a", "libmp3lame", "-b:a", "320k", str(dest)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800,
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        if r.returncode != 0 or not dest.exists():
+            print(f"[jay] cue split ffmpeg failed: {(r.stderr or '')[-300:]}")
+            return None
+    finally:
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+    try:
+        write_tags(dest, meta)
+    except Exception as e:
+        print(f"[jay] tag embedding failed: {e}")
+    return dest
+
+
 def jay_download_album_track(pick: dict, out_dir: Path, on_progress=None) -> Path | None:
     """Full album-track pipeline: zip cache -> extract -> convert -> tag."""
     _, dirname, title = pick["id"].split("|", 1)[0].split(":", 1)[1], "", ""
@@ -457,7 +627,10 @@ def jay_download_album_track(pick: dict, out_dir: Path, on_progress=None) -> Pat
         return None
     meta = {"title": title, "artist": "周杰伦",
             "album": entry.get("album", "")}
-    return _extract_track(zip_path, dirname, title, out_dir, meta)
+    dest2 = _extract_track(zip_path, dirname, title, out_dir, meta)
+    if dest2:
+        _save_lrc(dest2, title)
+    return dest2
 
 
 def jay_download_single(pick: dict, out_dir: Path, on_progress=None) -> Path | None:
@@ -486,7 +659,20 @@ def jay_download_single(pick: dict, out_dir: Path, on_progress=None) -> Path | N
         write_tags(dest, meta)
     except Exception as e:
         print(f"[jay] tag embedding failed: {e}")
+    _save_lrc(dest, title)
     return dest
+
+
+def _save_lrc(dest: Path, title: str) -> None:
+    """Sidecar .lrc for the library (tagger reads it into USLT on retag;
+    Navidrome serves it for in-app scrolling lyrics)."""
+    lrc_path = dest.with_suffix(".lrc")
+    if lrc_path.exists():
+        return
+    txt = fetch_lrc(title)
+    if txt:
+        lrc_path.write_text(txt, encoding="utf-8")
+        print(f"[jay] lrc saved: {lrc_path.name}")
 
 
 if __name__ == "__main__":
