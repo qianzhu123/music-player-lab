@@ -240,6 +240,15 @@ class _MinePageState extends State<MinePage> {
                     builder: (_) => PlaylistListPage(
                         client: widget.client, handler: widget.handler))),
               ),
+              // 最近下载（v2.9.34）：下载状态 + 失败原因，电脑 45332 /history
+              ListTile(
+                leading: const Icon(Icons.download_rounded, color: Color(0xFF7C4DFF)),
+                title: const Text('最近下载'),
+                subtitle: const Text('查看下载进度与失败原因',
+                    style: TextStyle(fontSize: 12)),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => RecentDownloadsPage(serverBase: _serverBase))),
+              ),
               ListTile(
                 leading: Icon(Icons.delete_outline,
                     color: trashCount > 0 ? Colors.orange : Colors.grey),
@@ -919,6 +928,114 @@ class _BindSheetState extends State<_BindSheet> {
           const SizedBox(height: 8),
         ],
       ),
+    );
+  }
+}
+
+/// 最近下载页（v2.9.34）：电脑 45332 /history 拉终态下载记录，
+/// 显示完成/失败 + 失败原因（服务端 _download_via 透出 error）。
+/// 与搜索下载页不同：这里看的是「历史」（含 90s GC 后的），跨会话可查。
+class RecentDownloadsPage extends StatefulWidget {
+  final String serverBase;
+  const RecentDownloadsPage({super.key, required this.serverBase});
+
+  @override
+  State<RecentDownloadsPage> createState() => _RecentDownloadsPageState();
+}
+
+class _RecentDownloadsPageState extends State<RecentDownloadsPage> {
+  List<Map<String, dynamic>>? items;
+  String? err;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await http
+          .get(Uri.parse('${widget.serverBase}/history'))
+          .timeout(const Duration(seconds: 6));
+      final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      if (mounted) {
+        setState(() => items = (j['history'] as List? ?? [])
+            .map((e) => e as Map<String, dynamic>)
+            .toList());
+      }
+    } catch (e) {
+      if (mounted) setState(() => err = '拉取失败：$e（检查电脑 45332 服务）');
+    }
+  }
+
+  String _ts(int? t) {
+    if (t == null) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(t * 1000);
+    final now = DateTime.now();
+    final diff = now.difference(d);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+    if (diff.inDays < 1) return '${diff.inHours} 小时前';
+    return '${d.month}-${d.day} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('最近下载'),
+        actions: [
+          IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
+        ],
+      ),
+      body: items == null
+          ? (err != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(err!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.red, fontSize: 13)),
+                  ),
+                )
+              : const Center(child: CircularProgressIndicator()))
+          : items!.isEmpty
+              ? const Center(
+                  child: Text('还没有下载记录',
+                      style: TextStyle(color: Colors.grey)))
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: items!.length,
+                    itemBuilder: (context, i) {
+                      final it = items![i];
+                      final ok = it['state'] == 'done';
+                      final failed = it['state'] == 'failed';
+                      return ListTile(
+                        leading: Icon(
+                          ok ? Icons.check_circle : Icons.error_outline,
+                          color: ok ? Colors.green : Colors.redAccent,
+                        ),
+                        title: Text('${it['name'] ?? ''}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 14)),
+                        subtitle: Text(
+                          failed
+                              ? '失败：${it['error'] ?? '原因未记录'} · ${_ts(it['ts'] as int?)}'
+                              : '${ok ? '已入库' : it['state']} · ${_ts(it['ts'] as int?)}',
+                          maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: failed
+                                  ? Colors.red.shade400
+                                  : Colors.grey.shade500),
+                        ),
+                      );
+                    },
+                  ),
+                ),
     );
   }
 }

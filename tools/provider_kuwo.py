@@ -56,6 +56,12 @@ def kuwo_search(kw: str, limit: int = 10) -> list[dict]:
             "title": re.sub(r"<[^>]+>", "", it.get("SONGNAME") or it.get("NAME") or ""),
             "artist": re.sub(r"<[^>]+>", "", it.get("ARTIST") or ""),
             "album": re.sub(r"<[^>]+>", "", it.get("ALBUMNAME") or it.get("ALBUM") or ""),
+            # album art (v2.9.34): r.s gives a CDN-relative path; empty on
+            # many rows -> app falls back to artist pic, then icon
+            "pic": ("http://img1.kuwo.cn/star/albumcover/300/" + it["web_albumpic_short"])
+                   if it.get("web_albumpic_short") else "",
+            "artist_pic": ("http://img1.kuwo.cn/star/starheads/120/" + it["web_artistpic_short"])
+                          if it.get("web_artistpic_short") else "",
             "fee": 0,
             "hasSQ": "bitrate:2000" in minfo or "bitrate:999" in minfo,
             "duration": int(it.get("DURATION") or 0) or None,  # seconds

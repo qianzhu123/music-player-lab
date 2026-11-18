@@ -40,20 +40,27 @@ def netease_search(keyword: str, limit: int = 10) -> list[dict]:
                 "title": s["name"],
                 "artist": "/".join(a["name"] for a in s.get("artists", [])),
                 "album": s.get("album", {}).get("name", ""),
+                "pic": s.get("album", {}).get("picUrl", ""),  # v2.9.34: row art
                 "fee": s.get("fee"),
                 "duration": (s["duration"] // 1000) if s.get("duration") else None,  # ms->s
             }
         )
     # 热度标注（区分同名翻唱/非正版）：song/detail 批量拿 popularity(0-100)，
     # 正版原曲通常 100，翻唱/翻制 60-80。失败静默（缺 hot 只影响展示）。
+    # v2.9.34：web 搜索接口不带 picUrl，同一响应顺带补封面。
     try:
         ids = urllib.parse.quote(json.dumps([r["id"] for r in out], separators=(",", ":")))
         d2 = _get_json(f"https://music.163.com/api/song/detail?ids={ids}")
-        pops = {t["id"]: t.get("popularity") for t in d2.get("songs", []) if "id" in t}
+        detail = {t["id"]: t for t in d2.get("songs", []) if "id" in t}
         for r in out:
-            pop = pops.get(r["id"])
-            if pop is not None:
-                r["hot"] = int(pop)  # 0-100
+            t = detail.get(r["id"])
+            if not t:
+                continue
+            if t.get("popularity") is not None:
+                r["hot"] = int(t["popularity"])  # 0-100
+            pic = ((t.get("album") or {}).get("picUrl")) or ""
+            if pic:
+                r["pic"] = pic
     except Exception:
         pass
     return out

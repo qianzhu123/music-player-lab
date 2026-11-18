@@ -1,9 +1,11 @@
+import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'background_store.dart';
 import 'lyrics_view.dart';
 import 'pinned_store.dart';
 import 'player_bottom_bar.dart' show DraggableProgressBar;
@@ -13,9 +15,10 @@ import 'queue_page.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
-/// 播放页（点歌后从首页推入）：v2.9.33 黑胶改版——
-/// 模糊封面背景（可调模糊度）+ 圆形旋转封面（播放时顺时针转）
-/// + 精简操作行（模式/上一首/播放/下一首/队列）+ 设置弹层（歌单/置顶/倍速/模糊度）。
+/// 播放页（点歌后从首页推入）：v2.9.34 黑胶改版——
+/// 背景 = 用户自设背景（BackgroundStore，模糊度可调；未设背景退回黑底）
+/// + 圆形旋转封面（播放时顺时针转）
+/// + 单行操作（模式/上一首/播放/下一首/队列/设置）+ 设置弹层（歌单/置顶/倍速/模糊度/当前播放）。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
   const PlayerBarHolder({super.key});
@@ -71,12 +74,14 @@ class _PlayerFullState extends State<PlayerFull>
         return Stack(
           fit: StackFit.expand,
           children: [
-            // 模糊封面背景（v2.9.33）：当前歌封面全屏铺底，模糊度可调；
-            // 深色 scrim 压暗保证白字可读。无封面时退回纯黑。
-            if (item?.artUri != null)
-              _BlurredBackground(url: item!.artUri.toString(), sigma: _blurSigma)
-            else
-              Container(color: Colors.black),
+            // v2.9.34：背景 = 用户自设背景（BackgroundStore，和主界面同一张），
+            // 模糊度可调；未设背景退回纯黑。之前的"当前歌封面当背景"是理解偏差。
+            ValueListenableBuilder<String?>(
+              valueListenable: BackgroundStore.active,
+              builder: (context, bgFile, _) => bgFile == null
+                  ? Container(color: Colors.black)
+                  : _BlurredBackground(file: bgFile, sigma: _blurSigma),
+            ),
             SafeArea(
               child: Column(
                 children: [
@@ -86,20 +91,27 @@ class _PlayerFullState extends State<PlayerFull>
                   ),
                   Expanded(
                     flex: 5,
-                    child: _showLyrics
-                        ? (client != null && item?.id != null
+                    // v2.9.34：封面 ↔ 歌词左右滑动切换（PageView），
+                    // 点封面也进歌词（ LyricsView 手动滚动即走，天然支持回滑）
+                    child: PageView(
+                      onPageChanged: (i) =>
+                          setState(() => _showLyrics = i == 1),
+                      children: [
+                        GestureDetector(
+                          onTap: () => setState(() => _showLyrics = true),
+                          child: _VinylCover(
+                              item: item,
+                              spin: _spin,
+                              onToggleLyrics: () =>
+                                  setState(() => _showLyrics = true)),
+                        ),
+                        client != null && item?.id != null
                             ? LyricsView(client: client, handler: handler)
                             : const Center(
                                 child: Text('暂无歌词',
-                                    style: TextStyle(color: Colors.grey))))
-                        : GestureDetector(
-                            onTap: () => setState(() => _showLyrics = true),
-                            child: _VinylCover(
-                                item: item,
-                                spin: _spin,
-                                onToggleLyrics: () =>
-                                    setState(() => _showLyrics = true)),
-                          ),
+                                    style: TextStyle(color: Colors.grey))),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 20),
                   Text(item?.title ?? '',
@@ -114,40 +126,39 @@ class _PlayerFullState extends State<PlayerFull>
                           color: Colors.grey.shade300, fontSize: 14)),
                   const Spacer(),
                   const _SeekRow(),
-                  // v2.9.33 精简操作行：模式 ‹‹ 播放 ›› 队列 + 设置
+                  // v2.9.34 单行操作：模式 ‹‹ 播放 ›› 队列 设置（六键一行）
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
                       const _ModeButton(),
                       IconButton(
-                          iconSize: 40,
+                          iconSize: 38,
                           color: Colors.white,
                           onPressed: handler.skipToPrevious,
                           icon: const Icon(Icons.skip_previous)),
                       const _PlayButton(),
                       IconButton(
-                          iconSize: 40,
+                          iconSize: 38,
                           color: Colors.white,
                           onPressed: handler.skipToNext,
                           icon: const Icon(Icons.skip_next)),
                       // 播放队列抽屉
                       IconButton(
-                        iconSize: 28,
+                        iconSize: 26,
                         icon: const Icon(Icons.queue_music, color: Colors.white),
                         tooltip: '播放队列',
                         onPressed: () => showQueueSheet(context),
                       ),
+                      // 设置入口：加入歌单/置顶/倍速/模糊度/当前播放信息
+                      IconButton(
+                        iconSize: 24,
+                        icon: Icon(Icons.tune, color: Colors.grey.shade300),
+                        tooltip: '播放设置',
+                        onPressed: () => _showSettingsSheet(context, item),
+                      ),
                     ],
                   ),
-                  // 设置入口（v2.9.33）：加入歌单/置顶/倍速/歌词切换/模糊度全在这里
-                  IconButton(
-                    iconSize: 24,
-                    icon:
-                        Icon(Icons.tune, color: Colors.grey.shade300),
-                    tooltip: '播放设置',
-                    onPressed: () => _showSettingsSheet(context, item),
-                  ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
                 ],
               ),
             ),
@@ -158,7 +169,8 @@ class _PlayerFullState extends State<PlayerFull>
   }
 
   /// 设置弹层：只放操作行没有的项目——加入歌单、置顶、倍速、
-  /// 歌词/封面切换、背景模糊度。排他：不与操作行按钮重复。
+  /// 背景模糊度，底部收「当前播放」信息（v2.9.34：看封面/看歌词按钮
+  /// 退役——歌词切换改回封面点击，当前播放信息移到弹层最下方）。
   void _showSettingsSheet(BuildContext context, asvc.MediaItem? item) {
     final handler = playerHandlerRef!;
     final songId = item?.id;
@@ -185,14 +197,6 @@ class _PlayerFullState extends State<PlayerFull>
                 ),
                 if (songId != null)
                   _PinSheetTile(songId: songId, onDone: () {}),
-                ListTile(
-                  leading: const Icon(Icons.lyrics),
-                  title: Text(_showLyrics ? '看封面' : '看歌词'),
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    setState(() => _showLyrics = !_showLyrics);
-                  },
-                ),
                 ListTile(
                   leading: const Icon(Icons.speed),
                   title: const Text('倍速'),
@@ -238,6 +242,20 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                 ),
+                // 底部「当前播放」信息（v2.9.34：从两行按钮里挪进来）
+                const Divider(height: 1),
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.music_note,
+                      color: Theme.of(sheetCtx).colorScheme.primary),
+                  title: Text(item?.title ?? '未在播放',
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.bold)),
+                  subtitle: Text(item?.artist ?? '',
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11)),
+                ),
               ],
             ),
           ),
@@ -247,29 +265,36 @@ class _PlayerFullState extends State<PlayerFull>
   }
 }
 
-/// 模糊封面背景：一次性拉大图（600px）+ 实时 blur（sigma 来自设置）。
-/// BackdropFilter 只在 sigma 变化时重采样；切歌换图时 Flutter 自动重建。
+/// 模糊背景（v2.9.34）：用户自设背景文件（BackgroundStore.backgrounds/）
+/// + 实时 blur（sigma 来自设置）。gaplessPlayback 换图不闪黑。
 class _BlurredBackground extends StatelessWidget {
-  final String url;
+  final String file; // BackgroundStore 背景文件名
   final double sigma;
-  const _BlurredBackground({required this.url, required this.sigma});
+  const _BlurredBackground({required this.file, required this.sigma});
 
   @override
   Widget build(BuildContext context) {
-    return CachedNetworkImage(
-      imageUrl: url,
-      fit: BoxFit.cover,
-      imageBuilder: (context, provider) => ImageFiltered(
-        imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
-        child: Image(image: provider, fit: BoxFit.cover),
-      ),
-      errorWidget: (_, __, ___) => Container(color: Colors.black),
+    return FutureBuilder<File>(
+      future: BackgroundStore.fileOf(file),
+      builder: (context, snap) {
+        final f = snap.data;
+        if (f == null || !f.existsSync()) return Container(color: Colors.black);
+        return ImageFiltered(
+          imageFilter: ImageFilter.blur(
+              sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
+          child: Image.file(f,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, __, ___) => Container(color: Colors.black)),
+        );
+      },
     );
   }
 }
 
-/// 黑胶封面（v2.9.33）：圆形封面 + 外圈黑胶纹理环，播放时整体顺时针
-/// 旋转（20s/圈），暂停即停（AnimationController stop，不回卷）。
+/// 黑胶唱机（v2.9.34 完整版，QQ 音乐式）：盘面（圆封面+黑胶纹理环，
+/// 播放时 20s/圈 顺时针转、暂停即停不回卷）+ 唱针臂（播放落下压盘、
+/// 暂停抬起，AnimatedRotation 700ms 过渡）。
 /// 点按进歌词。
 class _VinylCover extends StatelessWidget {
   final asvc.MediaItem? item;
@@ -292,46 +317,138 @@ class _VinylCover extends StatelessWidget {
         } else {
           if (spin.isAnimating) spin.stop();
         }
-        return RotationTransition(
-          turns: spin,
-          child: Container(
-            width: 280,
-            height: 280,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              // 黑胶外圈：径向渐变模拟盘面光泽
-              gradient: RadialGradient(
-                colors: [Color(0xFF3A3A3A), Color(0xFF1C1C1C), Color(0xFF303030)],
-                stops: [0.55, 0.8, 1.0],
-              ),
-              boxShadow: [
-                BoxShadow(color: Colors.black45, blurRadius: 24, spreadRadius: 4),
-              ],
-            ),
-            child: Center(
-              child: Container(
-                width: 180,
-                height: 180,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.grey.shade900,
-                  border: Border.all(color: Colors.black54, width: 2),
+        // 布局：右上角唱针臂（不转）叠在盘面（转）上，整体 320 宽
+        return SizedBox(
+          width: 320,
+          height: 320,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // ---- 盘面（旋转层）----
+              RotationTransition(
+                turns: spin,
+                child: Container(
+                  width: 280,
+                  height: 280,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    // 黑胶外圈：径向渐变模拟盘面光泽 + 纹理细沟
+                    gradient: RadialGradient(
+                      colors: [
+                        Color(0xFF2A2A2A), Color(0xFF3A3A3A),
+                        Color(0xFF1C1C1C), Color(0xFF303030),
+                      ],
+                      stops: [0.5, 0.58, 0.8, 1.0],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                          color: Colors.black45,
+                          blurRadius: 24, spreadRadius: 4),
+                    ],
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 180,
+                      height: 180,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.grey.shade900,
+                        border: Border.all(color: Colors.black54, width: 2),
+                      ),
+                      child: ClipOval(
+                        child: uri != null
+                            ? CachedNetworkImage(
+                                imageUrl: uri.toString(),
+                                fit: BoxFit.cover,
+                                errorWidget: (_, __, ___) => const Icon(
+                                    Icons.album,
+                                    size: 60, color: Colors.grey),
+                              )
+                            : const Icon(Icons.album,
+                                size: 60, color: Colors.grey),
+                      ),
+                    ),
+                  ),
                 ),
-                child: ClipOval(
-                  child: uri != null
-                      ? CachedNetworkImage(
-                          imageUrl: uri.toString(),
-                          fit: BoxFit.cover,
-                          errorWidget: (_, __, ___) => const Icon(Icons.album,
-                              size: 60, color: Colors.grey),
-                        )
-                      : const Icon(Icons.album, size: 60, color: Colors.grey),
-                ),
               ),
-            ),
+              // ---- 唱针臂（不随盘转；播放落下/暂停抬起）----
+              Positioned(
+                top: 0,
+                right: 10,
+                child: _ToneArm(playing: playing),
+              ),
+            ],
           ),
         );
       },
+    );
+  }
+}
+
+/// 唱针臂（v2.9.34）：轴心底座 + 金色臂杆 + 唱针头。播放时旋到压盘
+/// 角度（~22°），暂停抬起回位（~-14°），AnimatedRotation 700ms 缓动。
+class _ToneArm extends StatelessWidget {
+  final bool playing;
+  const _ToneArm({required this.playing});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedRotation(
+      turns: (playing ? 22 : -14) / 360,
+      duration: const Duration(milliseconds: 700),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topLeft, // 轴心（左上角底座）为支点
+      child: SizedBox(
+        width: 96,
+        height: 150,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // 轴心底座
+            Positioned(
+              left: 0, top: 0,
+              child: Container(
+                width: 30, height: 30,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const RadialGradient(colors: [
+                    Color(0xFFDDDDDD), Color(0xFF888888)]),
+                  boxShadow: [
+                    BoxShadow(color: Colors.black38, blurRadius: 6),
+                  ],
+                ),
+              ),
+            ),
+            // 臂杆（从轴心斜向盘面）
+            Positioned(
+              left: 13, top: 10,
+              child: Container(
+                width: 6, height: 118,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(3),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xFFC9A96A), Color(0xFF9A7B3F)],
+                  ),
+                ),
+              ),
+            ),
+            // 唱针头
+            Positioned(
+              left: 4, top: 124,
+              child: Container(
+                width: 24, height: 16,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(4),
+                  color: const Color(0xFF3B3B3B),
+                  border: Border.all(color: Color(0xFFC9A96A), width: 1.5),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

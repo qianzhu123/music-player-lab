@@ -53,6 +53,27 @@ def _lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _nav_search(kw: str, count: int = 5) -> list[dict]:
+    """Navidrome search3 按 keyword 查歌（v2.9.34：jay 源封面回查用）。"""
+    server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+    user = os.environ.get("NAVDROME_USER", "admin")
+    pwd = os.environ.get("NAVDROME_PASS", "admin123")
+    q = urllib.parse.urlencode({"u": user, "p": pwd, "v": "1.16.1",
+                                "c": "web_admin", "f": "json", "query": kw,
+                                "songCount": str(count), "albumCount": "0",
+                                "artistCount": "0"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(f"{server}/rest/search3.view?{q}",
+                                 headers={"User-Agent": "web_admin"})
+    d = json.loads(opener.open(req, timeout=20).read())
+    return (d.get("subsonic-response", {}).get("searchResult3", {}).get("song")
+            or [])
+
+
+def _nav_songs_base() -> str:
+    return os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+
+
 def _nav_songs() -> list[dict]:
     """从 Navidrome 拉全量曲库（web 管理页排序用）。
     注意：本机有 Clash TUN（fake-ip 198.18.0.1 网段），urllib 默认走系统代理
@@ -751,6 +772,7 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
                 _jobs[key]["total"] = total
 
     tried = set()
+    last_err = "所有音源均无可用的完整版"
     order = [provider] + [s for s in ("jay", "kuwo", "eapi", "migu", "netease",
                                       "gdstudio") if s != provider]
     for src in order:
@@ -830,8 +852,15 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
             if dest:
                 print(f"[job {key}] saved via {src}: {dest.name}")
                 return dest
+            last_err = f"{src}：无可用的完整音源"
         except Exception as e:
             print(f"[job {key}] {src} failed: {e}")
+            last_err = f"{src}：{e}"
+    # v2.9.34：把最后一个源的失败原因透出（/status 带 error 字段，
+    # app「最近下载」页展示给用户，不再只是干巴巴的 failed）
+    with _lock:
+        if key in _jobs:
+            _jobs[key]["error"] = str(last_err)[:200]
     return None
 
 
@@ -847,6 +876,11 @@ def _run_download(provider: str, pick: dict):
             _jobs[key].pop("dl", None)
             _jobs[key].pop("total", None)
             _job_done_at[key] = time.time()
+        if dest:
+            # ⚠️ 下载幻觉坑（2026-11-19）：Scanner.ScheduleMinutes=0 全手动，
+            # 下载路径不触发扫描的话文件在盘上但 Navidrome 里没有——
+            # app 显示"下载成功+对号"，首页曲库却永远刷不出来。
+            _trigger_scan()
     except Exception as e:
         print(f"[job {key}] error: {e}")
         with _lock:
@@ -863,8 +897,37 @@ def _gc_jobs():
                  if v["state"] in ("done", "failed")
                  and time.time() - _job_done_at.get(k, 0) > 90]
         for k in stale:
-            _jobs.pop(k, None)
+            _record_history(k, _jobs.pop(k))
             _job_done_at.pop(k, None)
+
+
+# 下载历史（v2.9.34「最近下载」页数据源）：终态 job 落盘持久化，
+# 最近 100 条。/status 只反映进行中的（90s GC），历史在这查。
+HISTORY_FILE = ROOT / "temp" / "download_history.json"
+_history_lock = threading.Lock()
+
+
+def _load_history() -> list[dict]:
+    try:
+        return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _record_history(key: str, job: dict) -> None:
+    """job 进入终态时调用：追加落盘（done/failed + error + 时间）。"""
+    with _history_lock:
+        h = _load_history()
+        h.insert(0, {
+            "key": key,
+            "name": job.get("name", ""),
+            "state": job.get("state", ""),
+            "error": job.get("error", ""),
+            "ts": int(time.time()),
+        })
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HISTORY_FILE.write_text(
+            json.dumps(h[:100], ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _resolve_any(platform: str, sid: str, title: str = "", artist: str = "") -> str | None:
@@ -1146,9 +1209,49 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"jobs": [
                     {"key": k, "name": v["name"], "state": v["state"],
                      **({"dl": v["dl"], "total": v["total"]}
-                        if "dl" in v and v.get("total") else {})}
+                        if "dl" in v and v.get("total") else {}),
+                     **({"error": v["error"]} if v.get("error") else {})}
                     for k, v in _jobs.items()
                 ][-50:]})
+        elif u.path == "/history":
+            # v2.9.34「最近下载」页：终态下载记录（done/failed + error）
+            self._send(200, {"history": _load_history()[:50]})
+        elif u.path == "/suggestions":
+            # 搜索联想（v2.9.34）：网易云 suggest 接口，歌名/歌手/专辑混合。
+            # 周杰 -> 周杰伦（artists）/ 布拉格广场（songs, 含参与歌手）。
+            kw = (q.get("kw") or [""])[0].strip()
+            if not kw:
+                self._send(200, {"suggestions": []})
+                return
+            try:
+                cookie = _netease_cookie()
+                req = urllib.request.Request(
+                    "https://music.163.com/api/search/suggest/web?"
+                    + urllib.parse.urlencode({"s": kw, "limit": 8}),
+                    headers={"User-Agent": NETEASE_UA,
+                             "Referer": "https://music.163.com/",
+                             "Cookie": f"MUSIC_U={cookie}"})
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}))
+                d = json.loads(opener.open(req, timeout=6).read())
+                r = d.get("result", {})
+                sugg = []
+                for a in r.get("artists", []):
+                    sugg.append({"text": a.get("name", ""), "type": "artist"})
+                for s in r.get("songs", []):
+                    names = "/".join(ar.get("name", "") for ar in s.get("artists", []))
+                    sugg.append({"text": " ".join(x for x in [s.get("name", ""), names] if x),
+                                 "type": "song"})
+                for al in r.get("albums", []):
+                    sugg.append({"text": al.get("name", ""), "type": "album"})
+                # 去重 + 封顶 10 条（artists 优先：输入「周杰」想到「周杰伦」）
+                seen_text = set()
+                sugg = [x for x in sugg
+                        if not (x["text"] in seen_text or seen_text.add(x["text"]))][:10]
+                self._send(200, {"suggestions": sugg})
+            except Exception as e:
+                print(f"[suggestions] {e}")
+                self._send(200, {"suggestions": []})
         else:
             self._send(404, {"error": "not found"})
 
