@@ -794,7 +794,9 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
             if not results:
                 continue
             want_t = _norm_txt(pick.get("title") or "")
-            want_a = _norm_txt(pick.get("artist") or "")
+            # 歌手串的分隔符各源不一（","  "/"  "&"），按歌手名逐个比对
+            want_a_parts = [p for p in re.split(r"[,/&、]",
+                             _norm_txt(pick.get("artist") or "")) if p]
             try_pick = None
             for r in sorted(results, key=lambda r: _quality_score(kw, r), reverse=True):
                 t = re.sub(r"（[^）]*）|\([^)]*\)", "", r.get("title") or "").strip()
@@ -805,8 +807,10 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
                 blob = _norm_txt((r.get("title") or "") + (r.get("artist") or ""))
                 if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
                     continue
-                # 歌手也要对得上（cover 换人时不收）
-                if want_a and want_a not in _norm_txt(r.get("artist") or ""):
+                # 歌手也要对得上（cover 换人时不收）：主歌手名必须出现，
+                # 分隔符差异（,/、&）不拦
+                ra = _norm_txt(r.get("artist") or "")
+                if want_a_parts and not any(p in ra for p in want_a_parts[:1]):
                     continue
                 try_pick = r
                 break
