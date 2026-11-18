@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
@@ -5,11 +7,15 @@ import 'audio_handler.dart';
 import 'lyrics_view.dart';
 import 'pinned_store.dart';
 import 'player_bottom_bar.dart' show DraggableProgressBar;
+import 'player_prefs.dart';
 import 'playlist_page.dart';
 import 'queue_page.dart';
 import 'subsonic.dart';
 import 'toast.dart';
-/// 播放页（点歌后从首页推入）：大封面 + 进度条 + 上下曲 + 播放模式。
+
+/// 播放页（点歌后从首页推入）：v2.9.33 黑胶改版——
+/// 模糊封面背景（可调模糊度）+ 圆形旋转封面（播放时顺时针转）
+/// + 精简操作行（模式/上一首/播放/下一首/队列）+ 设置弹层（歌单/置顶/倍速/模糊度）。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
   const PlayerBarHolder({super.key});
@@ -28,9 +34,31 @@ class PlayerFull extends StatefulWidget {
   State<PlayerFull> createState() => _PlayerFullState();
 }
 
-class _PlayerFullState extends State<PlayerFull> {
+class _PlayerFullState extends State<PlayerFull>
+    with SingleTickerProviderStateMixin {
   // 点封面切换：大封面 ↔ 歌词滚动
   bool _showLyrics = false;
+  // 封面旋转（播放时顺时针，暂停即停）
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 20),
+  );
+  // 背景模糊度（设置弹层滑杆调，SP 持久化）
+  double _blurSigma = 18.0;
+
+  @override
+  void initState() {
+    super.initState();
+    PlayerPrefs.blurSigma().then((v) {
+      if (mounted) setState(() => _blurSigma = v);
+    });
+  }
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -40,84 +68,268 @@ class _PlayerFullState extends State<PlayerFull> {
       stream: handler.mediaItem,
       builder: (context, mi) {
         final item = mi.data;
-        return Column(
+        return Stack(
+          fit: StackFit.expand,
           children: [
-            AppBar(
-              backgroundColor: Colors.transparent,
-              leading: BackButton(color: Colors.white),
+            // 模糊封面背景（v2.9.33）：当前歌封面全屏铺底，模糊度可调；
+            // 深色 scrim 压暗保证白字可读。无封面时退回纯黑。
+            if (item?.artUri != null)
+              _BlurredBackground(url: item!.artUri.toString(), sigma: _blurSigma)
+            else
+              Container(color: Colors.black),
+            SafeArea(
+              child: Column(
+                children: [
+                  AppBar(
+                    backgroundColor: Colors.transparent,
+                    leading: BackButton(color: Colors.white),
+                  ),
+                  Expanded(
+                    flex: 5,
+                    child: _showLyrics
+                        ? (client != null && item?.id != null
+                            ? LyricsView(client: client, handler: handler)
+                            : const Center(
+                                child: Text('暂无歌词',
+                                    style: TextStyle(color: Colors.grey))))
+                        : GestureDetector(
+                            onTap: () => setState(() => _showLyrics = true),
+                            child: _VinylCover(
+                                item: item,
+                                spin: _spin,
+                                onToggleLyrics: () =>
+                                    setState(() => _showLyrics = true)),
+                          ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(item?.title ?? '',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold),
+                      textAlign: TextAlign.center),
+                  const SizedBox(height: 6),
+                  Text(item?.artist ?? '',
+                      style: TextStyle(
+                          color: Colors.grey.shade300, fontSize: 14)),
+                  const Spacer(),
+                  const _SeekRow(),
+                  // v2.9.33 精简操作行：模式 ‹‹ 播放 ›› 队列 + 设置
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      const _ModeButton(),
+                      IconButton(
+                          iconSize: 40,
+                          color: Colors.white,
+                          onPressed: handler.skipToPrevious,
+                          icon: const Icon(Icons.skip_previous)),
+                      const _PlayButton(),
+                      IconButton(
+                          iconSize: 40,
+                          color: Colors.white,
+                          onPressed: handler.skipToNext,
+                          icon: const Icon(Icons.skip_next)),
+                      // 播放队列抽屉
+                      IconButton(
+                        iconSize: 28,
+                        icon: const Icon(Icons.queue_music, color: Colors.white),
+                        tooltip: '播放队列',
+                        onPressed: () => showQueueSheet(context),
+                      ),
+                    ],
+                  ),
+                  // 设置入口（v2.9.33）：加入歌单/置顶/倍速/歌词切换/模糊度全在这里
+                  IconButton(
+                    iconSize: 24,
+                    icon:
+                        Icon(Icons.tune, color: Colors.grey.shade300),
+                    tooltip: '播放设置',
+                    onPressed: () => _showSettingsSheet(context, item),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
             ),
-            Expanded(
-              flex: 5,
-              child: _showLyrics
-                  ? (client != null && item?.id != null
-                      ? LyricsView(client: client, handler: handler)
-                      : const Center(
-                          child: Text('暂无歌词',
-                              style: TextStyle(color: Colors.grey))))
-                  : GestureDetector(
-                      onTap: () => setState(() => _showLyrics = true),
-                      child: _BigCover(item: item),
-                    ),
-            ),
-            const SizedBox(height: 24),
-            Text(item?.title ?? '',
-                style: const TextStyle(
-                    color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-                textAlign: TextAlign.center),
-            const SizedBox(height: 6),
-            Text(item?.artist ?? '',
-                style: TextStyle(color: Colors.grey.shade400, fontSize: 14)),
-            const SizedBox(height: 8),
-            // 收藏红心 + 置顶 + 加入歌单 + 歌词/封面切换
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _FavoriteButton(songId: item?.id),
-                // 置顶（v2.9.15）：固定在本地曲库最上方，不随新歌入库改变
-                if (item?.id != null) _PinButton(songId: item!.id!),
-                // 加入歌单由 _FavoriteButton 承担（v2.9.26 收藏退役时改的图标），
-                // 此处不再重复放第二个 playlist_add 按钮
-                // 歌词 ↔ 封面切换（点封面也能进歌词）
-                IconButton(
-                  iconSize: 26,
-                  icon: Icon(_showLyrics ? Icons.image_outlined : Icons.lyrics,
-                      color: Colors.grey.shade400),
-                  tooltip: _showLyrics ? '看封面' : '看歌词',
-                  onPressed: () => setState(() => _showLyrics = !_showLyrics),
-                ),
-                // 播放队列抽屉
-                IconButton(
-                  iconSize: 26,
-                  icon: Icon(Icons.queue_music, color: Colors.grey.shade400),
-                  tooltip: '播放队列',
-                  onPressed: () => showQueueSheet(context),
-                ),
-                // 倍速（v2.9.20）：预设+任意自定义合法值（0.25–4.0）
-                const _SpeedButton(),
-              ],
-            ),
-            const Spacer(),
-            const _SeekRow(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconButton(
-                    iconSize: 40,
-                    color: Colors.white,
-                    onPressed: handler.skipToPrevious,
-                    icon: const Icon(Icons.skip_previous)),
-                const _PlayButton(),
-                IconButton(
-                    iconSize: 40,
-                    color: Colors.white,
-                    onPressed: handler.skipToNext,
-                    icon: const Icon(Icons.skip_next)),
-              ],
-            ),
-            // 播放模式：顺序 → 随机 → 单曲循环（循环点按切换）
-            const _ModeButton(),
-            const SizedBox(height: 16),
           ],
+        );
+      },
+    );
+  }
+
+  /// 设置弹层：只放操作行没有的项目——加入歌单、置顶、倍速、
+  /// 歌词/封面切换、背景模糊度。排他：不与操作行按钮重复。
+  void _showSettingsSheet(BuildContext context, asvc.MediaItem? item) {
+    final handler = playerHandlerRef!;
+    final songId = item?.id;
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetCtx) => SafeArea(
+        child: StatefulBuilder(
+          builder: (sheetCtx, setSheet) => Padding(
+            padding: const EdgeInsets.fromLTRB(8, 12, 8, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.playlist_add),
+                  title: const Text('加入歌单'),
+                  enabled: songId != null && handler.client != null,
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    showAddToPlaylist(context, handler.client!, handler,
+                        songId!);
+                  },
+                ),
+                if (songId != null)
+                  _PinSheetTile(songId: songId, onDone: () {}),
+                ListTile(
+                  leading: const Icon(Icons.lyrics),
+                  title: Text(_showLyrics ? '看封面' : '看歌词'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    setState(() => _showLyrics = !_showLyrics);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.speed),
+                  title: const Text('倍速'),
+                  trailing: ValueListenableBuilder<double>(
+                    valueListenable: handler.speed,
+                    builder: (context, v, _) => Text(
+                        '${v == v.roundToDouble() ? v.toStringAsFixed(1) : v}x',
+                        style: const TextStyle(color: Colors.grey)),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _SpeedButton()._showSpeedSheet(context);
+                  },
+                ),
+                // 背景模糊度滑杆（v2.9.33）：0 = 清晰原图，30 = 最糊
+                StatefulBuilder(
+                  builder: (sheetCtx, setSlider) => ListTile(
+                    leading: const Icon(Icons.blur_on),
+                    title: Row(
+                      children: [
+                        const Text('背景模糊'),
+                        Expanded(
+                          child: Slider(
+                            value: _blurSigma,
+                            min: 0,
+                            max: 30,
+                            divisions: 30,
+                            onChanged: (v) {
+                              setSlider(() {});
+                              setSheet(() {});
+                              setState(() => _blurSigma = v);
+                            },
+                            onChangeEnd: (v) => PlayerPrefs.setBlurSigma(v),
+                          ),
+                        ),
+                        SizedBox(
+                            width: 28,
+                            child: Text('${_blurSigma.round()}',
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                    color: Colors.grey, fontSize: 12))),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 模糊封面背景：一次性拉大图（600px）+ 实时 blur（sigma 来自设置）。
+/// BackdropFilter 只在 sigma 变化时重采样；切歌换图时 Flutter 自动重建。
+class _BlurredBackground extends StatelessWidget {
+  final String url;
+  final double sigma;
+  const _BlurredBackground({required this.url, required this.sigma});
+
+  @override
+  Widget build(BuildContext context) {
+    return CachedNetworkImage(
+      imageUrl: url,
+      fit: BoxFit.cover,
+      imageBuilder: (context, provider) => ImageFiltered(
+        imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
+        child: Image(image: provider, fit: BoxFit.cover),
+      ),
+      errorWidget: (_, __, ___) => Container(color: Colors.black),
+    );
+  }
+}
+
+/// 黑胶封面（v2.9.33）：圆形封面 + 外圈黑胶纹理环，播放时整体顺时针
+/// 旋转（20s/圈），暂停即停（AnimationController stop，不回卷）。
+/// 点按进歌词。
+class _VinylCover extends StatelessWidget {
+  final asvc.MediaItem? item;
+  final AnimationController spin;
+  final VoidCallback onToggleLyrics;
+  const _VinylCover({required this.item, required this.spin, required this.onToggleLyrics});
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = item?.artUri;
+    return StreamBuilder<asvc.PlaybackState>(
+      stream: playerHandlerRef!.playbackState,
+      builder: (context, snap) {
+        final playing = snap.data?.playing ?? false;
+        // 播放转、暂停停（不回卷；恢复时从停的角度继续）
+        if (playing) {
+          if (!spin.isAnimating) {
+            spin.repeat(); // forward + repeat：到 1.0 回卷继续，匀速顺时针
+          }
+        } else {
+          if (spin.isAnimating) spin.stop();
+        }
+        return RotationTransition(
+          turns: spin,
+          child: Container(
+            width: 280,
+            height: 280,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              // 黑胶外圈：径向渐变模拟盘面光泽
+              gradient: RadialGradient(
+                colors: [Color(0xFF3A3A3A), Color(0xFF1C1C1C), Color(0xFF303030)],
+                stops: [0.55, 0.8, 1.0],
+              ),
+              boxShadow: [
+                BoxShadow(color: Colors.black45, blurRadius: 24, spreadRadius: 4),
+              ],
+            ),
+            child: Center(
+              child: Container(
+                width: 180,
+                height: 180,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.grey.shade900,
+                  border: Border.all(color: Colors.black54, width: 2),
+                ),
+                child: ClipOval(
+                  child: uri != null
+                      ? CachedNetworkImage(
+                          imageUrl: uri.toString(),
+                          fit: BoxFit.cover,
+                          errorWidget: (_, __, ___) => const Icon(Icons.album,
+                              size: 60, color: Colors.grey),
+                        )
+                      : const Icon(Icons.album, size: 60, color: Colors.grey),
+                ),
+              ),
+            ),
+          ),
         );
       },
     );
@@ -125,59 +337,17 @@ class _PlayerFullState extends State<PlayerFull> {
 }
 
 /// 播放页大封面：有 artUri 用网络封面，否则占位唱片图标。
-class _BigCover extends StatelessWidget {
-  final asvc.MediaItem? item;
-  const _BigCover({this.item});
-
-  @override
-  Widget build(BuildContext context) {
-    final uri = item?.artUri;
-    final child = uri != null
-        ? CachedNetworkImage(
-            imageUrl: uri.toString(),
-            width: 260,
-            height: 260,
-            fit: BoxFit.cover,
-            errorWidget: (_, __, ___) => const Icon(Icons.album,
-                size: 80, color: Colors.grey),
-          )
-        : const Icon(Icons.album, size: 80, color: Colors.grey);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Container(width: 260, height: 260, color: Colors.grey.shade900, child: child),
-    );
-  }
-}
-
-/// 播放页「加入歌单」按钮（v2.9.26 收藏退役后替换原收藏心）。
-class _FavoriteButton extends StatelessWidget {
-  final String? songId;
-  const _FavoriteButton({this.songId});
-
-  @override
-  Widget build(BuildContext context) {
-    final songId = this.songId;
-    final handler = playerHandlerRef;
-    if (songId == null || handler == null) return const SizedBox.shrink();
-    return IconButton(
-      iconSize: 30,
-      icon: const Icon(Icons.playlist_add, color: Colors.grey),
-      tooltip: '加入歌单',
-      onPressed: () => showAddToPlaylist(context, handler.client!, handler, songId),
-    );
-  }
-}
-
-/// 置顶按钮（v2.9.15）：把当前歌固定在本地曲库最上方（不随新歌入库改变）。
-class _PinButton extends StatefulWidget {
+/// 置顶项（v2.9.33，设置弹层内）：把当前歌固定在本地曲库最上方。
+class _PinSheetTile extends StatefulWidget {
   final String songId;
-  const _PinButton({required this.songId});
+  final VoidCallback onDone;
+  const _PinSheetTile({required this.songId, required this.onDone});
 
   @override
-  State<_PinButton> createState() => _PinButtonState();
+  State<_PinSheetTile> createState() => _PinSheetTileState();
 }
 
-class _PinButtonState extends State<_PinButton> {
+class _PinSheetTileState extends State<_PinSheetTile> {
   bool? pinned;
 
   @override
@@ -189,32 +359,24 @@ class _PinButtonState extends State<_PinButton> {
   }
 
   @override
-  void didUpdateWidget(covariant _PinButton old) {
-    super.didUpdateWidget(old);
-    if (old.songId != widget.songId) {
-      pinned = null;
-      PinnedStore.isPinned(widget.songId).then((v) {
-        if (mounted) setState(() => pinned = v);
-      });
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final v = pinned;
-    if (v == null) return const SizedBox(height: 48, width: 48);
-    return IconButton(
-      iconSize: 30,
-      icon: Icon(
-        v ? Icons.push_pin : Icons.push_pin_outlined,
-        color: v ? const Color(0xFF7C4DFF) : Colors.grey.shade400,
+    return ListTile(
+      leading: Icon(
+        (v ?? false) ? Icons.push_pin : Icons.push_pin_outlined,
+        color: (v ?? false) ? const Color(0xFF7C4DFF) : Colors.grey,
       ),
-      tooltip: v ? '取消置顶' : '置顶（固定在本地曲库最上方）',
-      onPressed: () async {
-        final now = await PinnedStore.toggle(widget.songId);
-        if (mounted) setState(() => pinned = now);
-        showAppToast(context, now ? '已置顶，固定在本地曲库最上方' : '已取消置顶');
-      },
+      title: Text(v == true ? '取消置顶' : '置顶（固定在本地曲库最上方）'),
+      onTap: v == null
+          ? null
+          : () async {
+              final now = await PinnedStore.toggle(widget.songId);
+              if (mounted) setState(() => pinned = now);
+              if (context.mounted) {
+                showAppToast(context, now ? '已置顶，固定在本地曲库最上方' : '已取消置顶');
+              }
+              widget.onDone();
+            },
     );
   }
 }
