@@ -131,26 +131,48 @@ def ctfile_downurl(file_link: str) -> dict | None:
             "size_bytes": int(f.get("file_size_bytes") or 0)}
 
 
-def http_download(url: str, dest: Path, on_progress=None) -> int:
-    """Stream to file with progress callback (done, total|None)."""
-    req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    resp = urllib.request.urlopen(req, timeout=120)
-    total = int(resp.headers.get("Content-Length") or 0) or None
-    done = 0
+def http_download(url: str, dest: Path, on_progress=None, size_hint: int = 0) -> int:
+    """Stream to file with progress callback (done, total|None).
+    Retries with Range resume — guest downloads are hours-long and the
+    connection drops well before that; resume from the byte count on disk."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with open(dest, "wb") as fh:
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            fh.write(chunk)
-            done += len(chunk)
-            if on_progress:
-                try:
-                    on_progress(done, total)
-                except Exception:
-                    pass
-    return done
+    done = dest.stat().st_size if dest.exists() else 0
+    total = size_hint or None
+    if size_hint and done >= size_hint:
+        return done
+    for attempt in range(100):
+        try:
+            headers = {"User-Agent": _UA}
+            if done:
+                headers["Range"] = f"bytes={done}-"
+            req = urllib.request.Request(url, headers=headers)
+            resp = urllib.request.urlopen(req, timeout=120)
+            if resp.status not in (200, 206):
+                raise OSError(f"HTTP {resp.status}")
+            if not total:
+                cl = int(resp.headers.get("Content-Length") or 0)
+                if cl:
+                    total = cl + done if resp.status == 206 else cl
+            with open(dest, "ab" if (done and resp.status == 206) else "wb") as fh:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if on_progress:
+                        try:
+                            on_progress(done, total)
+                        except Exception:
+                            pass
+            if not total or done >= total:
+                return done
+            # short read: loop back and resume
+            print(f"[jay] short read at {done}/{total}, retrying")
+        except Exception as e:
+            print(f"[jay] download attempt {attempt} failed at {done}: {e}")
+            time.sleep(5)
+    raise OSError(f"download kept failing after retries ({done} bytes)")
 
 
 # ------------------------------------------------------------------ index ----
@@ -281,9 +303,55 @@ def _get_album_zip(link: str, dirname: str, on_progress=None) -> Path | None:
         if dest.exists() and dest.stat().st_size > 1_000_000:
             return dest
         tmp = dest.with_suffix(".part")
-        http_download(info["downurl"], tmp, on_progress=on_progress)
+        # note: downurl token may expire during a multi-hour download; on
+        # failure re-solve and resume (Range) until the zip is complete
+        total = info["size_bytes"]
+        while True:
+            try:
+                http_download(info["downurl"], tmp, on_progress=on_progress,
+                              size_hint=total)
+                break
+            except Exception as e:
+                print(f"[jay] zip download retry: {e}")
+                time.sleep(10)
+                fresh = ctfile_downurl(link)
+                if not fresh:
+                    continue
+                info, total = fresh, fresh["size_bytes"]
         tmp.rename(dest)
     return dest
+
+
+def _zip_track_index(zf) -> dict[str, str]:
+    """Track-number -> title map from the zip's list.txt (encrypted, pwd 1024).
+    Filenames are often generic ("歌手 - [专辑](年)[格式] [N].wav"); the real
+    titles live in list.txt as "01 以父之名" lines."""
+    mapping: dict[str, str] = {}
+    list_name = next((n for n in zf.namelist()
+                      if n.rsplit("/", 1)[-1].lower() in ("list.txt", "曲目.txt")),
+                     None)
+    if not list_name:
+        return mapping
+    try:
+        raw = zf.read(list_name, pwd=_PASSCODE.encode())
+    except Exception:
+        try:
+            raw = zf.read(list_name)
+        except Exception:
+            return mapping
+    for enc in ("utf-8", "gb18030", "utf-16"):
+        try:
+            txt = raw.decode(enc)
+            break
+        except Exception:
+            txt = raw.decode("utf-8", "replace")
+    for line in txt.splitlines():
+        m = re.match(r"^\s*(?:music)?(\d{1,3})\s*[\.、\s]\s*(.+?)\s*$", line)
+        if m:
+            t = _clean_title(m.group(2))
+            if t:
+                mapping[m.group(1)] = t
+    return mapping
 
 
 def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
@@ -294,11 +362,6 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
     dest = out_dir / f"周杰伦 - {sanitize(title)}.mp3"
     if dest.exists():
         return dest
-    # list zip contents
-    r = subprocess.run([_FFMPEG, "-hide_banner", "-i", str(zip_path)],
-                       capture_output=True, text=True, timeout=60,
-                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    # ffmpeg can't read zip; use python zipfile to find member, then extract raw
     import zipfile
     try:
         zf = zipfile.ZipFile(zip_path)
@@ -320,10 +383,31 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
                 member = name
                 break
     if member is None:
+        # generic numbered filenames: map via list.txt (track order == catalog order)
+        num_map = _zip_track_index(zf)
+        rev = {_norm(t): n for n, t in num_map.items()}
+        if want in rev:
+            pat = re.compile(rf"\[{re.escape(rev[want])}\]\.[a-z0-9]+$", re.I)
+            member = next((n for n in zf.namelist() if pat.search(n)), None)
+        else:
+            # fallback: numbered audio files in zip order == track order
+            audio = sorted(n for n in zf.namelist()
+                           if re.search(r"\[?\d+\]?\.(wav|ape|flac|mp3|ogg|m4a)$",
+                                        n, re.I))
+            for n in audio:
+                stem = n.rsplit("/", 1)[-1]
+                m = re.search(r"\[(\d+)\]", stem) or re.search(r"(\d+)\.", stem)
+                if m:
+                    t = num_map.get(m.group(1))
+                    if t and _norm(t) == want:
+                        member = n
+                        break
+    if member is None:
         print(f"[jay] track not found in zip: {title}")
         return None
+    print(f"[jay] zip member: {member}")
     tmp = out_dir / f"_jay_tmp_{os.getpid()}_{sanitize(title)}{Path(member).suffix}"
-    with zf.open(member) as src, open(tmp, "wb") as dst:
+    with zf.open(member, pwd=_PASSCODE.encode()) as src, open(tmp, "wb") as dst:
         while True:
             chunk = src.read(1024 * 1024)
             if not chunk:
