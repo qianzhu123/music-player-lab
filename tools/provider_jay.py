@@ -385,20 +385,23 @@ def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
     if member is None:
         # generic numbered filenames: map via list.txt (track order == catalog order)
         num_map = _zip_track_index(zf)
-        rev = {_norm(t): n for n, t in num_map.items()}
+        rev = {_norm(t): int(n) for n, t in num_map.items()}
+        audio = [n for n in zf.namelist()
+                 if re.search(r"\.(wav|ape|flac|mp3|ogg|m4a)$", n, re.I)]
         if want in rev:
-            pat = re.compile(rf"\[{re.escape(rev[want])}\]\.[a-z0-9]+$", re.I)
-            member = next((n for n in zf.namelist() if pat.search(n)), None)
-        else:
-            # fallback: numbered audio files in zip order == track order
-            audio = sorted(n for n in zf.namelist()
-                           if re.search(r"\[?\d+\]?\.(wav|ape|flac|mp3|ogg|m4a)$",
-                                        n, re.I))
+            no = rev[want]
+            member = next((n for n in audio
+                           if re.search(rf"\[{no}\]\.[a-z0-9]+$", n, re.I)
+                           or re.search(rf"\[{no:02d}\]\.[a-z0-9]+$", n, re.I)),
+                          None)
+        if member is None:
+            # fallback: numbered audio files, match number (zero-pad agnostic)
             for n in audio:
                 stem = n.rsplit("/", 1)[-1]
                 m = re.search(r"\[(\d+)\]", stem) or re.search(r"(\d+)\.", stem)
                 if m:
-                    t = num_map.get(m.group(1))
+                    t = num_map.get(m.group(1)) or num_map.get(
+                        m.group(1).zfill(2))
                     if t and _norm(t) == want:
                         member = n
                         break
