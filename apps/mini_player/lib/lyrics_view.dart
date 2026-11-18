@@ -15,6 +15,8 @@ class LyricLine {
 
 /// 播放页歌词：Navidrome getLyricsBySongId 拉取（.lrc 已由服务端解析），
 /// positionStream 驱动当前行高亮 + 自动滚动（用户拖动后 4s 内不抢滚动）。
+/// v2.9.33：非当前行行尾显示时间徽标（如 ▶ 00:52），点击跳转到该句；
+/// 当前行放大加粗（参考 QQ 音乐样式），徽标只在非当前行显示。
 class LyricsView extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -94,7 +96,15 @@ class _LyricsViewState extends State<LyricsView> {
     }
   }
 
-  static const double _lineH = 42.0;
+  /// 跳到第 i 句：seek 到该行起始时间，并给一点自动滚动豁免前的余量。
+  Future<void> _jumpTo(int i) async {
+    final ls = lines;
+    if (ls == null || i < 0 || i >= ls.length) return;
+    _userScrollUntil = DateTime.now().add(const Duration(seconds: 2));
+    await widget.handler.seek(Duration(milliseconds: ls[i].startMs));
+  }
+
+  static const double _lineH = 46.0;
 
   @override
   Widget build(BuildContext context) {
@@ -126,20 +136,64 @@ class _LyricsViewState extends State<LyricsView> {
           itemCount: ls.length,
           itemBuilder: (context, i) {
             final active = i == _curLine;
-            return Center(
-              child: Text(
-                ls[i].text,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: active ? 16 : 14,
-                  fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                  color: active ? Colors.white : Colors.white.withOpacity(0.35),
+            final row = Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    ls[i].text,
+                    textAlign: active ? TextAlign.left : TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: active ? 19 : 14,
+                      fontWeight: active ? FontWeight.bold : FontWeight.normal,
+                      color: active ? Colors.white : Colors.white.withOpacity(0.35),
+                    ),
+                  ),
                 ),
-              ),
+                // 时间徽标：仅非当前行显示，点击跳转到该句
+                if (!active)
+                  _TimeChip(startMs: ls[i].startMs, onTap: () => _jumpTo(i)),
+              ],
             );
+            return Center(child: SizedBox(height: _lineH, child: row));
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// 行尾时间徽标（▶ 00:52）：浅色小胶囊，点击 seek 到该句。
+class _TimeChip extends StatelessWidget {
+  final int startMs;
+  final VoidCallback onTap;
+  const _TimeChip({required this.startMs, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = startMs ~/ 1000;
+    final label =
+        '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        margin: const EdgeInsets.only(left: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.14),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.play_arrow, size: 12, color: Colors.white.withOpacity(0.75)),
+            const SizedBox(width: 2),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11, color: Colors.white.withOpacity(0.75))),
+          ],
         ),
       ),
     );
