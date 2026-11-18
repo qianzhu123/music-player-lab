@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart';
 import 'player_bar.dart' show PlayerBarHolder;
@@ -45,18 +46,49 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Timer? _poll;
   // 上次搜索的关键词（下拉刷新重搜用）
   String _lastQuery = '';
+  // 服务端 job 只保留 90s；对号要"永久"显示就得本地记账（key -> 完成时间戳 ms）。
+  // 提交下载时记 pending，确认失败移除，确认完成转 done——重启 app 也还在。
+  Map<String, int> _doneBook = {};
+  Set<String> _pendingBook = {};
+  static const _doneBookKey = 'download_done_book_v1';
+  static const _pendingBookKey = 'download_pending_book_v1';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBooks();
+    _pollStatus();
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _pollStatus());
+  }
+
+  Future<void> _loadBooks() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      _doneBook = Map<String, int>.from(
+          (sp.getString(_doneBookKey) != null)
+              ? (jsonDecode(sp.getString(_doneBookKey)!)
+                  as Map<String, dynamic>)
+              : {});
+      _pendingBook = Set<String>.from(
+          (sp.getString(_pendingBookKey) != null)
+              ? (jsonDecode(sp.getString(_pendingBookKey)!) as List<dynamic>)
+              : <String>[]);
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _saveBooks() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_doneBookKey, jsonEncode(_doneBook));
+      await sp.setString(_pendingBookKey, jsonEncode(_pendingBook.toList()));
+    } catch (_) {}
+  }
 
   /// 下载服务地址：和 Navidrome 同一台电脑，端口 45332。
   String get _base {
     final u = Uri.parse(widget.client.server);
     return '${u.scheme}://${u.host}:45332';
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _pollStatus();
-    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _pollStatus());
   }
 
   @override
@@ -81,8 +113,11 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         }
         if (map[k] == 'done' && !_doneAt.containsKey(k)) {
           _doneAt[k] = DateTime.now();
-          // 完成 moment：toast 告知已入库（v2.9.30）
+          // 完成 moment：toast 告知已入库（v2.9.30）+ 本地永久记账（对号不消失）
           final name = '${item['name']}';
+          if (!_doneBook.containsKey(k)) _doneBook[k] = DateTime.now().millisecondsSinceEpoch;
+          _pendingBook.remove(k);
+          _saveBooks();
           if (mounted && !_toastNames.contains(name)) {
             _toastNames.add(name);
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
@@ -90,9 +125,11 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           }
         }
         // 失败 moment：明确 toast（v2.9.31）——之前失败只是状态变回
-        // 下载按钮，用户完全不知道下载过/失败了什么
+        // 下载按钮，用户完全不知道下载过/失败了什么。同时清掉本地 pending。
         if (map[k] == 'failed' && !_failedToasted.contains(k)) {
           _failedToasted.add(k);
+          _pendingBook.remove(k);
+          _saveBooks();
           final name = '${item['name']}';
           if (mounted) {
             showAppToast(context, '「$name」下载失败：五个音源都没有可用的完整版'
@@ -166,6 +203,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
     if (jobs[jobKey] == 'downloading') return;
     setState(() => jobs[jobKey] = 'downloading');
+    // 本地记账 pending：轮询确认失败前按钮保持"进行中"态
+    _pendingBook.add(jobKey);
+    _saveBooks();
     showAppToast(context, '正在下载到本地曲库：${r.title}（完成后回首页可见）');
     try {
       final resp = await http.post(
@@ -175,6 +215,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       ).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
         setState(() => jobs[jobKey] = 'failed');
+        _pendingBook.remove(jobKey);
+        _saveBooks();
         if (mounted) {
           showAppToast(context, '提交下载失败（服务返回 ${resp.statusCode}），请确认已连接电脑');
         }
@@ -182,6 +224,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     } catch (e) {
       if (mounted) {
         setState(() => jobs[jobKey] = 'failed');
+        _pendingBook.remove(jobKey);
+        _saveBooks();
         showAppToast(context, '提交失败：$e');
       }
     }
@@ -278,12 +322,80 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                                 ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
                                 : ' · 播放${r.hot}');
                         final pr = progress['${r.provider}:${r.id}'];
+                        // 对号永久态：服务端 job 90s 就 GC，对号靠本地账本
+                        final isDoneForever =
+                            _doneBook.containsKey('${r.provider}:${r.id}') ||
+                                state == 'done';
                         // 进度文案：有总量给百分比，没有给已下载 MB
                         String? progText;
                         if (state == 'downloading' && pr != null) {
                           progText = pr.$2 != null && pr.$2! > 0
                               ? '${(pr.$1 * 100 / pr.$2!).clamp(0, 100).toStringAsFixed(0)}%'
                               : '${(pr.$1 / 1048576).toStringAsFixed(1)}MB';
+                        }
+                        // 行尾状态机：搜索中(转圈)→下载中(进度条+%)→完成(对号,永久)
+                        Widget trailing;
+                        if (isDoneForever) {
+                          trailing = const Icon(Icons.check_circle,
+                              color: Colors.green);
+                        } else if (state == 'downloading') {
+                          // 有字节进度就画 LinearProgressIndicator + 百分比
+                          final hasTotal = pr != null &&
+                              pr.$2 != null && pr.$2! > 0;
+                          final frac = hasTotal
+                              ? (pr.$1 / pr.$2!).clamp(0.0, 1.0)
+                              : null;
+                          trailing = SizedBox(
+                            width: 72,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(3),
+                                  child: SizedBox(
+                                    height: 5,
+                                    child: LinearProgressIndicator(
+                                      value: frac, // null = 不定长流动条
+                                      minHeight: 5,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  progText ?? '准备中…',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary),
+                                ),
+                              ],
+                            ),
+                          );
+                        } else if (state == 'failed') {
+                          // 失败：红色感叹 + 可点重试（点击重新下载）
+                          trailing = IconButton(
+                            icon: const Icon(Icons.error_outline,
+                                color: Colors.redAccent),
+                            tooltip: '下载失败，点按重试',
+                            onPressed: () => _download(r),
+                          );
+                        } else {
+                          // 服务端已无此 job：本地 pending 记着 → 仍显示进行中
+                          // （比如 app 端轮询间隙或刚提交还没进服务端列表）
+                          if (_pendingBook.contains('${r.provider}:${r.id}')) {
+                            trailing = const SizedBox(
+                                width: 20, height: 20,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2));
+                          } else {
+                            trailing = IconButton(
+                              icon: const Icon(Icons.download),
+                              tooltip: '下载到曲库',
+                              onPressed: () => _download(r),
+                            );
+                          }
                         }
                         return ListTile(
                           dense: true,
@@ -303,25 +415,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                                   color: r.provider == 'netease' && (r.hot ?? 0) >= 95
                                       ? Colors.green.shade700
                                       : Colors.grey.shade500)),
-                          trailing: state == 'downloading'
-                              ? (progText != null
-                                  ? Text(progText,
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary))
-                                  : const SizedBox(
-                                      width: 20, height: 20,
-                                      child: CircularProgressIndicator(
-                                          strokeWidth: 2)))
-                              : state == 'done'
-                                  ? const Icon(Icons.check_circle, color: Colors.green)
-                                  : IconButton(
-                                      icon: const Icon(Icons.download),
-                                      tooltip: '下载到曲库',
-                                      onPressed: () => _download(r),
-                                    ),
+                          trailing: trailing,
                         );
                       },
                     ),

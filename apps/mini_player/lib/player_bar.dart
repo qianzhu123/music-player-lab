@@ -75,19 +75,8 @@ class _PlayerFullState extends State<PlayerFull> {
                 _FavoriteButton(songId: item?.id),
                 // 置顶（v2.9.15）：固定在本地曲库最上方，不随新歌入库改变
                 if (item?.id != null) _PinButton(songId: item!.id!),
-                // 加入歌单（QQ 音乐式：弹层选歌单 / 新建）
-                if (item?.id != null && playerHandlerRef!.client != null)
-                  IconButton(
-                    iconSize: 26,
-                    icon: Icon(Icons.playlist_add,
-                        color: Colors.grey.shade400),
-                    tooltip: '加入歌单',
-                    onPressed: () => showAddToPlaylist(
-                        context,
-                        playerHandlerRef!.client!,
-                        handler,
-                        item!.id!),
-                  ),
+                // 加入歌单由 _FavoriteButton 承担（v2.9.26 收藏退役时改的图标），
+                // 此处不再重复放第二个 playlist_add 按钮
                 // 歌词 ↔ 封面切换（点封面也能进歌词）
                 IconButton(
                   iconSize: 26,
