@@ -347,6 +347,10 @@ class _TrashPageState extends State<TrashPage> {
 
   void _restore(TrashItem t) async {
     await ListStore.restoreFromTrash(t.id);
+    // 全端隐藏同步（v2.9.36）：恢复=从服务端隐藏名单移除，所有设备重新可见
+    if (widget.client.online) {
+      await ListStore.unhideServer(serverBase(widget.client.server), t.id);
+    }
     await _load();
     if (mounted) {
       showAppToast(context, '「${t.title}」已恢复到首页列表');
@@ -355,6 +359,10 @@ class _TrashPageState extends State<TrashPage> {
 
   void _purge(TrashItem t) async {
     await ListStore.purgeForever(t.id);
+    // 永久清除同样要出服务端名单（否则文件还在却永远被过滤）
+    if (widget.client.online) {
+      await ListStore.unhideServer(serverBase(widget.client.server), t.id);
+    }
     await _load();
   }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Local trash for songs removed from the home list.
@@ -148,5 +149,82 @@ class ListStore {
 
   static Future<void> _syncHidden(SharedPreferences sp, List<TrashItem> trash) async {
     await sp.setStringList(_hiddenKey, trash.map((t) => t.id).toList());
+  }
+
+  /// 把服务端名单里本机没有的 id 落成本机回收站条目（v2.9.36）：
+  /// 别端删的歌在本机恢复面板可见（可撤销），删除时间以服务端拉取时刻起算。
+  /// [meta] 由调用方用全量歌曲列表提供 id→(title,artist,album) 元数据；
+  /// 查不到的（如早已删库的歌）落占位标题。
+  static Future<int> adoptServerHidden(
+      List<String> serverIds, Map<String, TrashItem> meta) async {
+    final sp = await SharedPreferences.getInstance();
+    final mine = _trash(sp);
+    final have = mine.map((t) => t.id).toSet();
+    final fresh = serverIds.where((id) => !have.contains(id)).toList();
+    if (fresh.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    mine.addAll(fresh.map((id) {
+      final m = meta[id];
+      if (m != null) {
+        return TrashItem(
+            id: id,
+            title: m.title,
+            artist: m.artist,
+            album: m.album,
+            coverId: m.coverId,
+            duration: m.duration,
+            deletedAtMs: now,
+            order: 1 << 30);
+      }
+      return TrashItem(
+          id: id,
+          title: '（其他设备删除）',
+          artist: '',
+          album: '',
+          deletedAtMs: now,
+          order: 1 << 30);
+    }));
+    await sp.setString(_trashKey, jsonEncode(mine.map((t) => t.toJson()).toList()));
+    await _syncHidden(sp, mine);
+    return fresh.length;
+  }
+
+  // ---- 全端隐藏同步（v2.9.36）------------------------------------------------
+  // 删除在任一设备发生时：本机照旧进回收站，同时把服务端隐藏名单
+  // 更新为「服务端现有 ∪ 本机回收站 id」。各设备列表加载时拉名单过滤，
+  // 实现删一台、全端都看不见（文件不删，回收站撤销时 unhide）。
+
+  /// 服务端隐藏名单（base = http://<host>:45332）。失败返回 null（离线不打扰）。
+  static Future<List<String>?> fetchServerHidden(String base) async {
+    try {
+      final r = await http.get(Uri.parse('$base/hidden'))
+          .timeout(const Duration(seconds: 5));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      return (j['hidden'] as List? ?? []).cast<String>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 把 [ids] 并入服务端隐藏名单（覆盖式 POST，先拉后并）。
+  static Future<void> pushServerHidden(String base, Iterable<String> ids) async {
+    try {
+      final cur = await fetchServerHidden(base) ?? [];
+      final merged = {...cur, ...ids}.toList();
+      await http.post(Uri.parse('$base/hidden'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'hidden': merged}))
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  /// 从服务端隐藏名单移除 [id]（回收站恢复 / 永久清除时调）。
+  static Future<void> unhideServer(String base, String id) async {
+    try {
+      await http.post(Uri.parse('$base/hidden/unhide'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'id': id}))
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 }
