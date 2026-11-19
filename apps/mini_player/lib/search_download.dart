@@ -600,8 +600,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   }
 }
 
-/// 搜索联想浮层（v2.9.34）：服务端网易 suggest，点一条直接搜。
-/// 歌手/歌名/专辑分行展示（歌手行有人形图标，一眼可辨）。
+/// 搜索联想浮层（v2.9.35）：服务端网易 suggest，点一条直接搜。
+/// 样式与全局透明背景主题一致：细边框圆角容器 + 分割线行（不再是
+/// 悬浮投影 Card——在透明主题下白卡浮层与整页风格脱节）。
 class _SuggestPanel extends StatelessWidget {
   final List<Map<String, String>> suggestions;
   final ValueChanged<String> onPick;
@@ -609,9 +610,15 @@ class _SuggestPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    final bg = Theme.of(context).colorScheme.surface.withValues(alpha: 0.85);
+    return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      elevation: 4,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.25)),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -641,8 +648,8 @@ class _SuggestPanel extends StatelessWidget {
   }
 }
 
-/// 搜索历史面板（v2.9.34，浏览器式）：最多 5 行可见、可滑动看全部，
-/// 单条右侧删除按钮，右上角清空全部。
+/// 搜索历史面板（v2.9.35 重绘，浏览器式）：与联想浮层同款细边框圆角容器，
+/// 行间细分割线；最多 5 行可见、可滑动看全部，单条右侧删除，右上角清空。
 class _HistoryPanel extends StatelessWidget {
   final List<String> history;
   final ValueChanged<String> onPick;
@@ -657,19 +664,25 @@ class _HistoryPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    final bg = Theme.of(context).colorScheme.surface.withValues(alpha: 0.85);
+    return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.25)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+            child: Row(
               children: [
-                const SizedBox(width: 8),
-                const Icon(Icons.history, size: 16, color: Colors.grey),
-                const SizedBox(width: 4),
+                const Icon(Icons.history, size: 15, color: Colors.grey),
+                const SizedBox(width: 6),
                 Text('搜索历史',
                     style: TextStyle(
                         fontSize: 12, color: Colors.grey.shade600)),
@@ -686,30 +699,30 @@ class _HistoryPanel extends StatelessWidget {
                 ),
               ],
             ),
-            // 最多 5 行可见（约 5×44），其余滑动
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 5 * 44),
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: history.length,
-                itemBuilder: (context, i) => ListTile(
-                  dense: true,
-                  visualDensity: VisualDensity.compact,
-                  title: Text(history[i],
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13)),
-                  onTap: () => onPick(history[i]),
-                  trailing: IconButton(
-                    icon: Icon(Icons.close,
-                        size: 16, color: Colors.grey.shade400),
-                    tooltip: '删除该记录',
-                    onPressed: () => onRemove(history[i]),
-                  ),
+          ),
+          // 最多 5 行可见（约 5×42），其余滑动
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 5 * 42),
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: history.length,
+              itemBuilder: (context, i) => ListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                title: Text(history[i],
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13)),
+                onTap: () => onPick(history[i]),
+                trailing: IconButton(
+                  icon: Icon(Icons.close,
+                      size: 16, color: Colors.grey.shade400),
+                  tooltip: '删除该记录',
+                  onPressed: () => onRemove(history[i]),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

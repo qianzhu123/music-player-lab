@@ -1667,5 +1667,14 @@ loadLib();
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # 双实例互斥（2026-11-19 下载幻觉 2.0 事故）：Windows 默认 SO_REUSEADDR
+    # 允许两个进程同时 LISTEN 同一端口，请求被随机分给新旧实例——旧实例没有
+    # 扫描钩子/历史接口，出现「下载成功但曲库没有、最近下载查不到」的锁死。
+    # 绑定失败即说明已有实例在跑，本进程直接退出。
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", 45332), Handler)
+    except OSError as e:
+        print(f"port 45332 already in use ({e}); another instance is running, exiting.")
+        sys.exit(0)
     print(f"download server on 0.0.0.0:45332, library={LIB}")
-    ThreadingHTTPServer(("0.0.0.0", 45332), Handler).serve_forever()
+    srv.serve_forever()
