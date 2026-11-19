@@ -414,7 +414,30 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     // 隐藏回收站里的歌。排序不再本地覆盖：allSongs 已按服务端顺序
     // （电脑管理页拖动的顺序）排好，本地顺序表彻底退役，两端一致。
-    final hidden = await ListStore.hiddenIds();
+    // 在线时再并入服务端隐藏名单：任一设备删的歌全端都看不见（v2.9.36），
+    // 并顺手把本机回收站 id 补推上去（离线期删除的补同步）。
+    var hidden = await ListStore.hiddenIds();
+    if (widget.client.online) {
+      final serverHidden = await ListStore.fetchServerHidden(_serverBase);
+      if (serverHidden != null) {
+        final meta = {
+          for (final song in s)
+            song.id: TrashItem(
+                id: song.id,
+                title: song.title,
+                artist: song.artist,
+                album: song.album,
+                coverId: song.coverId,
+                duration: song.duration,
+                deletedAtMs: 0,
+                order: 0)
+        };
+        // 别端删的歌落进本机回收站，恢复面板能看到/撤销（带歌名元数据）
+        await ListStore.adoptServerHidden(serverHidden, meta);
+        hidden = {...hidden, ...serverHidden};
+        await ListStore.pushServerHidden(_serverBase, hidden);
+      }
+    }
     var visible = s.where((x) => !hidden.contains(x.id)).toList();
     // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
     visible = await PinnedStore.apply(visible, (s) => s.id);
@@ -447,6 +470,12 @@ class _LibraryPageState extends State<LibraryPage> {
     } catch (_) {}
   }
 
+  /// 电脑下载服务基址（与顺序推送同一台）。
+  String get _serverBase {
+    final u = Uri.parse(widget.client.server);
+    return '${u.scheme}://${u.host}:45332';
+  }
+
   /// 按歌曲对象删除（不用下标：列表变动后下标会错位，弹窗会报错歌名）。
   void _deleteSong(Song song) {
     final list = (songs ?? []).toList();
@@ -467,6 +496,9 @@ class _LibraryPageState extends State<LibraryPage> {
         order: i,
       )
     ], idsInOrder);
+    // 全端隐藏（v2.9.36）：并入服务端隐藏名单，所有设备刷新后都看不到。
+    // 撤销时 unhide。fire-and-forget：离线时名单仍在本机生效，下次联网补推。
+    ListStore.pushServerHidden(_serverBase, [song.id]);
     // showAppToast 内部先 clearSnackBars，不会队列堆积
     showAppToast(
       context,
@@ -475,6 +507,7 @@ class _LibraryPageState extends State<LibraryPage> {
         label: '撤销',
         onPressed: () async {
           await ListStore.restoreFromTrash(song.id);
+          await ListStore.unhideServer(_serverBase, song.id);
           if (mounted) _load();
         },
       ),

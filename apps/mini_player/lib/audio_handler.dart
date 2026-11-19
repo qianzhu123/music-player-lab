@@ -257,8 +257,25 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         }
         return;
       }
-      playError.value = '「${song.title}」播放失败（无本地缓存且连不上服务器）';
+      playError.value =
+          '「${song.title}」播放失败（${_playFailReason(e, hasLocal: localPath != null)}）';
     }
+  }
+
+  /// 播放失败原因归类（v2.9.36）：此前一律报「无本地缓存且连不上服务器」，
+  /// 但本地歌单的歌在连接正常时也可能失败（流中断/解码器错误），
+  /// 误导用户去查连接。按异常与本地状态区分。
+  String _playFailReason(Object e, {required bool hasLocal}) {
+    final msg = e.toString().toLowerCase();
+    if (hasLocal) return '本地文件读取失败';
+    if (msg.contains('socketexception') ||
+        msg.contains('connection') ||
+        msg.contains('timed out') ||
+        msg.contains('timeout')) {
+      return '连不上服务器';
+    }
+    if (msg.contains('404') || msg.contains('format')) return '音源不可用';
+    return '连接正常但播放出错，请重试';
   }
 
   /// 监听播放位置：单调累计推进量，达歌曲时长 80% 计 1 次（每次播放会话只计一次）。

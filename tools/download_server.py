@@ -315,6 +315,24 @@ def _save_order(order: list[str]):
     ORDER_FILE.write_text(json.dumps(order, ensure_ascii=False), encoding="utf-8")
 
 
+# ---- 全端隐藏名单（v2.9.36）--------------------------------------------------
+# App 端「删除」= 进回收站（本机可恢复）+ 推服务端隐藏名单（所有设备刷新后
+# 都看不到该歌，文件不删）。回收站撤销时从名单移除。
+HIDDEN_FILE = ROOT / "temp" / "hidden_songs.json"
+
+
+def _load_hidden() -> list[str]:
+    try:
+        return json.loads(HIDDEN_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save_hidden(ids: list[str]):
+    HIDDEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HIDDEN_FILE.write_text(json.dumps(ids, ensure_ascii=False), encoding="utf-8")
+
+
 # ---- 播放统计合并（本地权威 + 连接时多设备合并） -----------------------------
 # 模型：每台设备本地记自己的「流水」（每首歌播放次数 / 累计秒数 / 最近播放时间戳），
 # 服务器只存各设备上次推上来的快照；合并是纯加法——设备拉取「其他设备的快照」
@@ -1025,7 +1043,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True})
         elif u.path == "/library":
             order = _load_order()
-            songs = _nav_songs()
+            hidden = set(_load_hidden())
+            songs = [s for s in _nav_songs() if s["id"] not in hidden]
             idx = {sid: i for i, sid in enumerate(order)}
             # 已排序过的歌按 order 位置；新入库的不在 order 里排最前（组内 created 倒序）
             songs.sort(key=lambda s: (idx[s["id"]],) if s["id"] in idx
@@ -1034,6 +1053,12 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/order":
             if self.command == "GET":
                 self._send(200, {"order": _load_order()})
+            else:
+                self._send(405, {"error": "POST only"})
+        elif u.path == "/hidden":
+            # GET /hidden -> {hidden:[ids]}（App 端列表加载时拉取过滤）
+            if self.command == "GET":
+                self._send(200, {"hidden": _load_hidden()})
             else:
                 self._send(405, {"error": "POST only"})
         elif u.path == "/stats":
@@ -1274,6 +1299,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             except Exception as e:
                 self._send(400, {"error": f"bad order: {e}"})
+            return
+        if self.path == "/hidden":
+            # POST /hidden {hidden:[ids]}  覆盖保存全端隐藏名单
+            # POST /hidden/unhide {id}     撤销隐藏（回收站恢复时调）
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                ids = [str(x) for x in body.get("hidden", [])]
+                _save_hidden(ids)
+                self._send(200, {"ok": True})
+            except Exception as e:
+                self._send(400, {"error": f"bad hidden: {e}"})
+            return
+        if self.path == "/hidden/unhide":
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                sid = str(body.get("id", ""))
+                ids = _load_hidden()
+                if sid in ids:
+                    ids.remove(sid)
+                    _save_hidden(ids)
+                self._send(200, {"ok": True})
+            except Exception as e:
+                self._send(400, {"error": f"bad unhide: {e}"})
             return
         if self.path == "/stats":
             # POST /stats {dev, snapshot} -> 覆盖保存该设备快照（幂等）

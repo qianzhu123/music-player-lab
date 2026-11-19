@@ -405,7 +405,19 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                       prefixIcon: const Icon(Icons.search),
                       hintText: '歌名 / 歌手 / 关键词',
                       isDense: true,
-                      border: const OutlineInputBorder(),
+                      // 与联想/历史浮层同款圆角（12）：方角 OutlineInputBorder
+                      // 在深色透明主题下是页面上唯一的方框，观感突兀
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                      enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                              color: Colors.grey.withValues(alpha: 0.35))),
+                      focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                              color: Theme.of(context).colorScheme.primary,
+                              width: 1.4)),
                       // 有内容才显示 X：点击清空搜索框
                       suffixIcon: kw.text.isEmpty
                           ? null

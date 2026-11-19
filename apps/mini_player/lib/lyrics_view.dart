@@ -207,7 +207,17 @@ class _LyricsViewState extends State<LyricsView> {
                   _TimeChip(startMs: ls[i].startMs, onTap: () => _jumpTo(i)),
               ],
             );
-            return Center(child: SizedBox(height: _lineH, child: row));
+            return Center(
+                child: SizedBox(
+                    height: _lineH,
+                    // v2.9.36：任意行可点跳转（此前只有停稳后固定屏位行的
+                    // 徽标可点，用户想跳的句子经常没有徽标）。徽标仍只挂
+                    // 固定屏位行（v2.9.34 定案不变），点行=跳到该句开头。
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _jumpTo(i),
+                      child: row,
+                    )));
           },
         ),
       ),
