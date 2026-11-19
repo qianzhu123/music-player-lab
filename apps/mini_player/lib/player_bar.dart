@@ -1,3 +1,4 @@
+import 'dart:async' show StreamSubscription;
 import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
@@ -18,7 +19,7 @@ import 'toast.dart';
 /// 播放页（点歌后从首页推入）：v2.9.34 黑胶改版——
 /// 背景 = 用户自设背景（BackgroundStore，模糊度可调；未设背景退回黑底）
 /// + 圆形旋转封面（播放时顺时针转）
-/// + 单行操作（模式/上一首/播放/下一首/队列/设置）+ 设置弹层（歌单/置顶/倍速/模糊度/当前播放）。
+/// + 单行操作（模式/上一首/播放/下一首/队列/设置）+ 设置弹层（歌单/置顶/倍速/模糊度）。
 /// 另有 [MiniBar]：常驻底部导航之上的迷你播放条。
 class PlayerBarHolder extends StatelessWidget {
   const PlayerBarHolder({super.key});
@@ -149,7 +150,7 @@ class _PlayerFullState extends State<PlayerFull>
                         tooltip: '播放队列',
                         onPressed: () => showQueueSheet(context),
                       ),
-                      // 设置入口：加入歌单/置顶/倍速/模糊度/当前播放信息
+                      // 设置入口：加入歌单/置顶/倍速/模糊度
                       IconButton(
                         iconSize: 24,
                         icon: Icon(Icons.tune, color: Colors.grey.shade300),
@@ -168,9 +169,10 @@ class _PlayerFullState extends State<PlayerFull>
     );
   }
 
-  /// 设置弹层：只放操作行没有的项目——加入歌单、置顶、倍速、
-  /// 背景模糊度，底部收「当前播放」信息（v2.9.34：看封面/看歌词按钮
-  /// 退役——歌词切换改回封面点击，当前播放信息移到弹层最下方）。
+  /// 设置弹层：只放操作行没有的项目——加入歌单、置顶、倍速、背景模糊度。
+  /// （v2.9.35：底部「当前播放」信息条按用户要求删除——播放页顶部本来就
+  /// 有歌名/歌手，设置弹层里再放一份是重复；v2.9.34 的看封面/看歌词按钮
+  /// 也已退役，歌词切换走封面点击。）
   void _showSettingsSheet(BuildContext context, asvc.MediaItem? item) {
     final handler = playerHandlerRef!;
     final songId = item?.id;
@@ -242,20 +244,6 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                 ),
-                // 底部「当前播放」信息（v2.9.34：从两行按钮里挪进来）
-                const Divider(height: 1),
-                ListTile(
-                  dense: true,
-                  leading: Icon(Icons.music_note,
-                      color: Theme.of(sheetCtx).colorScheme.primary),
-                  title: Text(item?.title ?? '未在播放',
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.bold)),
-                  subtitle: Text(item?.artist ?? '',
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11)),
-                ),
               ],
             ),
           ),
@@ -317,11 +305,15 @@ class _VinylCover extends StatelessWidget {
         } else {
           if (spin.isAnimating) spin.stop();
         }
-        // 布局：右上角唱针臂（不转）叠在盘面（转）上，整体 320 宽
-        return SizedBox(
-          width: 320,
-          height: 320,
-          child: Stack(
+        // 布局：右上角唱针臂（不转）叠在盘面（转）上，整体 320 宽；
+        // 盘下方两行迷你歌词（当前句 + 下一句，点击进歌词页）
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 320,
+              height: 320,
+              child: Stack(
             alignment: Alignment.center,
             children: [
               // ---- 盘面（旋转层）----
@@ -378,9 +370,127 @@ class _VinylCover extends StatelessWidget {
                 child: _ToneArm(playing: playing),
               ),
             ],
+            ),
           ),
+            // ---- 两行迷你歌词（v2.9.35）：当前句（高亮）+ 下一句（灰），
+            // 点击整块进歌词页。复用 LyricsView 的数据加载逻辑（独立轻量
+            // 拉取，避免 LyricsView 必须切页才挂载的初始化耦合）----
+            _MiniLyrics(
+              client: playerHandlerRef!.client,
+              handler: playerHandlerRef!,
+              onTap: onToggleLyrics,
+            ),
+          ],
         );
       },
+    );
+  }
+}
+
+/// 封面页两行迷你歌词（v2.9.35，用户点单）：第一行 = 正在播放的句子
+/// （白色加粗），第二行 = 下一句（半透灰）；无歌词时整块隐藏不占位。
+/// 点击任意处进歌词页。数据流独立：mediaItem.value 取当前曲 → getLyricsBySongId
+/// 拉行表，positionStream 二分当前行（与 LyricsView 同算法，轻量复制）。
+class _MiniLyrics extends StatefulWidget {
+  final Subsonic? client;
+  final AudioHandler handler;
+  final VoidCallback onTap;
+  const _MiniLyrics(
+      {required this.client, required this.handler, required this.onTap});
+
+  @override
+  State<_MiniLyrics> createState() => _MiniLyricsState();
+}
+
+class _MiniLyricsState extends State<_MiniLyrics> {
+  List<({int startMs, String text})>? lines; // null = 加载中/无
+  String? _loadedFor;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<asvc.MediaItem?>? _mediaSub;
+  int _curLine = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFor(widget.handler.mediaItem.value);
+    _mediaSub = widget.handler.mediaItem.listen(_loadFor);
+    _posSub = widget.handler.player.positionStream.listen(_onPosition);
+  }
+
+  @override
+  void dispose() {
+    _posSub?.cancel();
+    _mediaSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadFor(asvc.MediaItem? item) async {
+    final id = item?.id;
+    if (id == null || id == _loadedFor) return;
+    _loadedFor = id;
+    List<({int startMs, String text})> result = [];
+    try {
+      if (widget.client != null) result = await widget.client!.lyrics(id);
+    } catch (_) {}
+    if (!mounted || _loadedFor != id) return;
+    setState(() {
+      lines = result;
+      _curLine = -1;
+    });
+    _onPosition(widget.handler.player.position);
+  }
+
+  void _onPosition(Duration pos) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty || !mounted) return;
+    final ms = pos.inMilliseconds;
+    int lo = 0, hi = ls.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (ls[mid].startMs <= ms) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (found != _curLine) setState(() => _curLine = found);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty) return const SizedBox.shrink();
+    final cur = (_curLine >= 0 && _curLine < ls.length) ? ls[_curLine].text : '';
+    final next = (_curLine + 1 < ls.length) ? ls[_curLine + 1].text : '';
+    if (cur.isEmpty && next.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: 320,
+        padding: const EdgeInsets.only(top: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (cur.isNotEmpty)
+              Text(cur,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 15,
+                      fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            if (next.isNotEmpty)
+              Text(next,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.45),
+                      fontSize: 13)),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -41,6 +41,15 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void initState() {
     super.initState();
+    // v2.9.35 修复「歌词页永远转圈」：mediaItem 是 BehaviorSubject 风格的
+    // 状态流，但 listen 订阅在切到歌词页时才挂上——若此期间没有新的
+    // MediaItem 事件（歌一直在播），回调永远不来，lines 停在 null。
+    // 改为 initState 先取当前值立即加载，再订阅后续变化。
+    final cur = widget.handler.mediaItem.value;
+    if (cur?.id != null) {
+      _loadedFor = cur!.id;
+      _load(cur.id);
+    }
     widget.handler.mediaItem.listen(_onMediaChanged);
     _posSub = widget.handler.player.positionStream.listen(_onPosition);
     // 滚动停止后计算悬停行——时间徽标只在停稳后出现（v2.9.34 定案）
