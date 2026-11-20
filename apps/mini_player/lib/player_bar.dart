@@ -375,10 +375,11 @@ class _VinylCover extends StatelessWidget {
                   ),
                 ),
               ),
-              // ---- 唱针臂（不随盘转；播放落下/暂停抬起）----
+              // ---- 唱针臂（不随盘转）：底座轴心在盘右上角外，
+              // 未播放竖直垂在盘外，播放摆下针头搭盘缘（v2.9.38 参照图）----
               Positioned(
                 top: 0,
-                right: 10,
+                right: 0,
                 child: _ToneArm(playing: playing),
               ),
             ],
@@ -515,22 +516,29 @@ class _ToneArm extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // v2.9.38 按参照图重做（用户 11-20 点单）：
+    // 未播放 = 臂竖直（贴着右侧底座垂下，针头在盘外）；
+    // 播放 = 绕底座圆心顺时针摆 ~39°，针头落在唱片**外缘**（不进盘心）。
+    // 几何：盘 280 圆心 (160,160) 半径 140；底座圆心 (216,16)，
+    // 距盘心 154.5；臂长 116，与圆相交需偏转 60.3°（对盘心连线），
+    // 竖直方向与盘心连线夹角 21.3° → 摆 39° 恰好搭在盘缘。
+    // 结构：底座在容器顶端，臂杆竖直向下长 132，针头在杆末端。
+    // 摆动角以底座圆心 (16,16) 为轴——AnimatedRotation alignment 换算：
+    // Alignment(x,y) 里 (-1,-1)=左上角，底座圆心 = (-1+2*16/120, -1+2*16/150)。
     return AnimatedRotation(
-      turns: (playing ? 22 : -14) / 360,
+      turns: (playing ? 39 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      // 轴心 = 底座圆心（15,15），不是容器左上角——
-      // 之前绕 (0,0) 转，摆动时底座会画出弧线脱位（v2.9.37 修）
-      alignment: const Alignment(-1 + 2 * 15 / 96, -1 + 2 * 15 / 150),
+      alignment: const Alignment(-1 + 2 * 16 / 120, -1 + 2 * 16 / 150),
       child: SizedBox(
-        width: 96,
+        width: 120,
         height: 150,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 轴心底座
+            // 底座（轴心）：固定在右上，不随播放位移
             Positioned(
-              left: 0, top: 0,
+              left: 1, top: 1,
               child: Container(
                 width: 30, height: 30,
                 decoration: BoxDecoration(
@@ -543,11 +551,11 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // 臂杆（从轴心斜向盘面）
+            // 臂杆：竖直向下（未播放态），金色渐变
             Positioned(
-              left: 13, top: 10,
+              left: 13, top: 14,
               child: Container(
-                width: 6, height: 118,
+                width: 6, height: 112,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(3),
                   gradient: const LinearGradient(
@@ -558,7 +566,7 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // 唱针头
+            // 唱针头：杆末端
             Positioned(
               left: 4, top: 124,
               child: Container(

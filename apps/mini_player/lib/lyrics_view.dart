@@ -13,12 +13,14 @@ class LyricLine {
   const LyricLine(this.startMs, this.text);
 }
 
-/// 播放页歌词：Navidrome getLyricsBySongId 拉取（.lrc 已由服务端解析），
-/// positionStream 驱动当前行高亮 + 自动滚动（用户拖动后 4s 内不抢滚动）。
-/// v2.9.34：时间徽标只在「屏幕中下的固定提示行」上显示一条（悬停行），
-/// 不再每行都挂——滚动停在哪儿，那一行就是可点跳转的提示行。
-/// 全行统一左对齐（v2.9.33 的「当前行左对齐+其余居中」混排会导致
-/// 行内容左右横跳、视觉上像整片左移出屏）。
+/// 播放页歌词（v2.9.38 按参照图重做，用户 11-20 点单）：
+/// - 全部歌词**居中偏左**（不再贴左边缘）：文本块整体居中，内容
+///   在视觉重心略偏左的位置（参照 QQ 音乐歌词排版）；
+/// - 当前行**逐字卡拉OK染色**：库里的 lrc 只有行级时间戳（0/117 首
+///   带字级 <mm:ss.xx>），按行内字符数**线性插值**出字级进度——
+///   行首到行尾均匀推进，唱到哪个字亮到哪个字；
+/// - 每行右侧挂该行起始时间，点击时间跳转该句（行体点击同样跳转）；
+/// - 自动跟滚当前行到视口约 40% 高度；用户手动滚动后 4s 内不抢滚动。
 class LyricsView extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -35,16 +37,13 @@ class _LyricsViewState extends State<LyricsView> {
   final ScrollController _scroll = ScrollController();
   int _curLine = -1;
   DateTime _userScrollUntil = DateTime.now(); // 手动滚动后暂停自动跟滚动
-  // 悬停行（时间徽标挂在这一行上）：滚动停止后按视口位置计算
-  double? _idleScrollOffset;
+  Duration _lastPos = Duration.zero; // 卡拉OK进度用（每帧位置）
 
   @override
   void initState() {
     super.initState();
-    // v2.9.35 修复「歌词页永远转圈」：mediaItem 是 BehaviorSubject 风格的
-    // 状态流，但 listen 订阅在切到歌词页时才挂上——若此期间没有新的
-    // MediaItem 事件（歌一直在播），回调永远不来，lines 停在 null。
-    // 改为 initState 先取当前值立即加载，再订阅后续变化。
+    // v2.9.35 修复「歌词页永远转圈」：initState 先取当前值立即加载，
+    // 再订阅后续变化（订阅晚了事件不再来）。
     final cur = widget.handler.mediaItem.value;
     if (cur?.id != null) {
       _loadedFor = cur!.id;
@@ -52,18 +51,6 @@ class _LyricsViewState extends State<LyricsView> {
     }
     widget.handler.mediaItem.listen(_onMediaChanged);
     _posSub = widget.handler.player.positionStream.listen(_onPosition);
-    // 滚动停止后计算悬停行——时间徽标只在停稳后出现（v2.9.34 定案）
-    _scroll.addListener(_onScrollChanged);
-  }
-
-  void _onScrollChanged() {
-    if (!mounted || !_scroll.hasClients) return;
-    final scrolling = _scroll.position.isScrollingNotifier.value;
-    if (scrolling) {
-      if (_idleScrollOffset != null) setState(() => _idleScrollOffset = null);
-    } else if (_idleScrollOffset != _scroll.offset) {
-      _updateIdleLine();
-    }
   }
 
   @override
@@ -80,7 +67,6 @@ class _LyricsViewState extends State<LyricsView> {
       lines = null;
       _loadedFor = id;
       _curLine = -1;
-      _idleScrollOffset = null;
     });
     _load(id);
   }
@@ -98,6 +84,7 @@ class _LyricsViewState extends State<LyricsView> {
 
   /// 二分查找当前时间所在行（最后一个 start <= pos 的行）。
   void _onPosition(Duration pos) {
+    _lastPos = pos;
     final ls = lines;
     if (ls == null || ls.isEmpty || !mounted) return;
     final ms = pos.inMilliseconds;
@@ -111,36 +98,21 @@ class _LyricsViewState extends State<LyricsView> {
         hi = mid - 1;
       }
     }
-    if (found == _curLine) return;
-    setState(() => _curLine = found);
-    // 自动滚动：当前行滚到视口约 40% 高度处；用户刚滑动过则不打扰
-    if (found >= 0 && DateTime.now().isAfter(_userScrollUntil) && _scroll.hasClients) {
-      final target = (found * _lineH - _scroll.position.viewportDimension * 0.4)
-          .clamp(0.0, _scroll.position.maxScrollExtent);
-      _scroll.animateTo(target,
-          duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
-      setState(() => _idleScrollOffset = null); // 跟滚中隐藏徽标
+    if (found != _curLine) {
+      setState(() => _curLine = found);
+      // 自动滚动：当前行滚到视口约 40% 高度处；用户刚滑动过则不打扰
+      if (found >= 0 &&
+          DateTime.now().isAfter(_userScrollUntil) &&
+          _scroll.hasClients) {
+        final target = (found * _lineH - _scroll.position.viewportDimension * 0.4)
+            .clamp(0.0, _scroll.position.maxScrollExtent);
+        _scroll.animateTo(target,
+            duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+      }
+    } else if (found >= 0) {
+      // 同一行内推进：卡拉OK字级进度要跟着刷新
+      setState(() {});
     }
-  }
-
-  /// 滚动停止后：记录当前偏移（时间徽标按它落到固定屏幕位置的行上）。
-  /// 提示位置固定在屏幕「歌词中间靠下一点」（视口 62% 高度处），
-  /// 滚到哪行，徽标就落到那行——屏幕位置恒定，符合 v2.9.34 定案。
-  void _updateIdleLine() {
-    if (!mounted || lines == null || !_scroll.hasClients) return;
-    setState(() => _idleScrollOffset = _scroll.offset);
-  }
-
-  /// 悬停行 index（由固定屏幕位置反推）；-1 = 无。
-  int get _idleLine {
-    final ls = lines;
-    final off = _idleScrollOffset;
-    if (ls == null || off == null || !_scroll.hasClients) return -1;
-    final h = _scroll.position.viewportDimension;
-    final idx = ((off + h * 0.62 - 120) / _lineH).floor(); // 120 = 上下 padding
-    if (idx < 0 || idx >= ls.length) return -1;
-    if (idx == _curLine) return -1; // 当前行不加徽标（高亮即提示）
-    return idx;
   }
 
   /// 跳到第 i 句：seek 到该行起始时间，并给一点自动滚动豁免前的余量。
@@ -148,11 +120,29 @@ class _LyricsViewState extends State<LyricsView> {
     final ls = lines;
     if (ls == null || i < 0 || i >= ls.length) return;
     _userScrollUntil = DateTime.now().add(const Duration(seconds: 2));
-    setState(() => _idleScrollOffset = null); // 跳转后徽标隐藏，跟滚到位再算
     await widget.handler.seek(Duration(milliseconds: ls[i].startMs));
   }
 
-  static const double _lineH = 46.0;
+  /// 行时长（下一行 start - 本行 start，末行兜底 8s）：字级插值用。
+  Duration _lineDur(int i) {
+    final ls = lines!;
+    final next = i + 1 < ls.length ? ls[i + 1].startMs : ls[i].startMs + 8000;
+    final d = next - ls[i].startMs;
+    return Duration(milliseconds: d <= 0 ? 8000 : d);
+  }
+
+  /// 当前行字级进度 0.0~1.0（线性插值：行内均匀推进）。
+  double get _karaokeFrac {
+    final ls = lines;
+    if (ls == null || _curLine < 0 || _curLine >= ls.length) return 0;
+    final line = ls[_curLine];
+    final durMs = _lineDur(_curLine).inMilliseconds;
+    if (durMs <= 0) return 1;
+    final into = _lastPos.inMilliseconds - line.startMs;
+    return (into / durMs).clamp(0.0, 1.0);
+  }
+
+  static const double _lineH = 52.0;
 
   @override
   Widget build(BuildContext context) {
@@ -167,57 +157,68 @@ class _LyricsViewState extends State<LyricsView> {
     }
     return GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
-      onPanDown: (_) => _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
+      onPanDown: (_) =>
+          _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
       child: ShaderMask(
         // 上下淡出，视觉聚焦当前行
         shaderCallback: (bounds) => const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+          colors: [
+            Colors.transparent, Colors.white, Colors.white, Colors.transparent
+          ],
           stops: [0.0, 0.12, 0.85, 1.0],
         ).createShader(bounds),
         blendMode: BlendMode.dstIn,
         child: ListView.builder(
           controller: _scroll,
-          padding: const EdgeInsets.symmetric(vertical: 120),
+          padding: const EdgeInsets.symmetric(vertical: 120, horizontal: 40),
           itemExtent: _lineH,
           itemCount: ls.length,
           itemBuilder: (context, i) {
             final active = i == _curLine;
-            // v2.9.34：时间徽标只挂悬停行（屏幕固定位置停住的那一行），
-            // 不再每行都挂。行内容全行左对齐（居中/左对齐混排左右横跳
-            // 就是「大量左移出屏」的观感来源）。
-            final showChip = i == _idleLine;
-            final row = Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    ls[i].text,
-                    textAlign: TextAlign.left,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: active ? 19 : 14,
-                      fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                      color: active ? Colors.white : Colors.white.withOpacity(0.35),
+            return SizedBox(
+              height: _lineH,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _jumpTo(i),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: i == _curLine
+                          // 当前行：逐字卡拉OK染色（前段白亮、后段暗）
+                          ? _KaraokeText(
+                              text: ls[i].text,
+                              frac: _karaokeFrac,
+                              done: Colors.white,
+                              todo: Colors.white.withOpacity(0.35),
+                              fontSize: 18,
+                              bold: true,
+                            )
+                          : Text(
+                              ls[i].text,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              // 居中偏左：文本块内让开右侧时间列的空间后居中
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: active ? 18 : 15,
+                                color: Colors.white.withOpacity(0.35),
+                              ),
+                            ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    // 行尾时间：点击跳转该句（v2.9.38 用户点单：
+                    // 右侧展示所在歌曲时间，点击可跳转）
+                    _TimeChip(
+                        startMs: ls[i].startMs,
+                        highlight: active,
+                        onTap: () => _jumpTo(i)),
+                  ],
                 ),
-                if (showChip)
-                  _TimeChip(startMs: ls[i].startMs, onTap: () => _jumpTo(i)),
-              ],
+              ),
             );
-            return Center(
-                child: SizedBox(
-                    height: _lineH,
-                    // v2.9.36：任意行可点跳转（此前只有停稳后固定屏位行的
-                    // 徽标可点，用户想跳的句子经常没有徽标）。徽标仍只挂
-                    // 固定屏位行（v2.9.34 定案不变），点行=跳到该句开头。
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _jumpTo(i),
-                      child: row,
-                    )));
           },
         ),
       ),
@@ -225,11 +226,58 @@ class _LyricsViewState extends State<LyricsView> {
   }
 }
 
-/// 行尾时间徽标（▶ 00:52）：浅色小胶囊，点击 seek 到该句。
+/// 逐字卡拉OK文本（v2.9.38）：把 [text] 按字符切开，前 [frac] 比例的
+/// 字画 [done] 色，其余画 [todo] 色。行级时间戳没有字级精度，这里按
+/// 字符数线性插值（中文歌词逐字均匀推进，观感接近 QQ 音乐）。
+class _KaraokeText extends StatelessWidget {
+  final String text;
+  final double frac;
+  final Color done;
+  final Color todo;
+  final double fontSize;
+  final bool bold;
+  const _KaraokeText({
+    required this.text,
+    required this.frac,
+    required this.done,
+    required this.todo,
+    required this.fontSize,
+    required this.bold,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final chars = text.characters.toList();
+    final nDone = (frac * chars.length).round().clamp(0, chars.length);
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (var i = 0; i < chars.length; i++)
+            TextSpan(
+              text: chars[i],
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+                color: i < nDone ? done : todo,
+              ),
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+    );
+  }
+}
+
+/// 行尾时间徽标（00:52）：点击 seek 到该句。当前行高亮显示，
+/// 其余行淡显（空间换可读性：每行都有，跳转不受「停稳才出现」限制）。
 class _TimeChip extends StatelessWidget {
   final int startMs;
+  final bool highlight;
   final VoidCallback onTap;
-  const _TimeChip({required this.startMs, required this.onTap});
+  const _TimeChip(
+      {required this.startMs, required this.highlight, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -239,24 +287,13 @@ class _TimeChip extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: Container(
-        margin: const EdgeInsets.only(left: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.14),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.play_arrow, size: 12, color: Colors.white.withOpacity(0.75)),
-            const SizedBox(width: 2),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 11, color: Colors.white.withOpacity(0.75))),
-          ],
-        ),
-      ),
+      child: Text(label,
+          style: TextStyle(
+            fontSize: 11,
+            color: highlight
+                ? Colors.white.withOpacity(0.85)
+                : Colors.white.withOpacity(0.35),
+          )),
     );
   }
 }
