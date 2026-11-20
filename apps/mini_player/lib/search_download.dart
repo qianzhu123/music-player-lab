@@ -405,6 +405,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                       prefixIcon: const Icon(Icons.search),
                       hintText: '歌名 / 歌手 / 关键词',
                       isDense: true,
+                      // 全黑框修复（v2.9.37）：M3 默认填 surfaceContainerHighest
+                      // 实心色盖住背景图；关掉填充只留描边，透出背景
+                      filled: false,
                       // 与联想/历史浮层同款圆角（12）：方角 OutlineInputBorder
                       // 在深色透明主题下是页面上唯一的方框，观感突兀
                       border: OutlineInputBorder(

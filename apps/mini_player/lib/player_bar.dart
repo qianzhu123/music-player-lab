@@ -42,6 +42,15 @@ class _PlayerFullState extends State<PlayerFull>
     with SingleTickerProviderStateMixin {
   // 点封面切换：大封面 ↔ 歌词滚动
   bool _showLyrics = false;
+  // 点封面/迷你歌词进歌词页（v2.9.37：之前只 setState 不推 PageView，
+  // 页面纹丝不动 = 用户「点歌词跳不过去」的根因）
+  final PageController _pageCtrl = PageController();
+
+  void _gotoLyrics() {
+    _pageCtrl.animateToPage(1,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic);
+  }
   // 封面旋转（播放时顺时针，暂停即停）
   late final AnimationController _spin = AnimationController(
     vsync: this,
@@ -95,16 +104,16 @@ class _PlayerFullState extends State<PlayerFull>
                     // v2.9.34：封面 ↔ 歌词左右滑动切换（PageView），
                     // 点封面也进歌词（ LyricsView 手动滚动即走，天然支持回滑）
                     child: PageView(
+                      controller: _pageCtrl,
                       onPageChanged: (i) =>
                           setState(() => _showLyrics = i == 1),
                       children: [
                         GestureDetector(
-                          onTap: () => setState(() => _showLyrics = true),
+                          onTap: _gotoLyrics,
                           child: _VinylCover(
                               item: item,
                               spin: _spin,
-                              onToggleLyrics: () =>
-                                  setState(() => _showLyrics = true)),
+                              onToggleLyrics: _gotoLyrics),
                         ),
                         client != null && item?.id != null
                             ? LyricsView(client: client, handler: handler)
@@ -143,14 +152,7 @@ class _PlayerFullState extends State<PlayerFull>
                           color: Colors.white,
                           onPressed: handler.skipToNext,
                           icon: const Icon(Icons.skip_next)),
-                      // 播放队列抽屉
-                      IconButton(
-                        iconSize: 26,
-                        icon: const Icon(Icons.queue_music, color: Colors.white),
-                        tooltip: '播放队列',
-                        onPressed: () => showQueueSheet(context),
-                      ),
-                      // 设置入口：加入歌单/置顶/倍速/模糊度
+                      // 设置入口：加入歌单/置顶/倍速/模糊度/当前播放队列
                       IconButton(
                         iconSize: 24,
                         icon: Icon(Icons.tune, color: Colors.grey.shade300),
@@ -243,6 +245,16 @@ class _PlayerFullState extends State<PlayerFull>
                       ],
                     ),
                   ),
+                ),
+                // 当前播放队列挪进设置弹层最下方（v2.9.37 用户点单：
+                // 按钮行不再放队列键）
+                ListTile(
+                  leading: const Icon(Icons.queue_music),
+                  title: const Text('当前播放队列'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    showQueueSheet(context);
+                  },
                 ),
               ],
             ),
@@ -507,7 +519,9 @@ class _ToneArm extends StatelessWidget {
       turns: (playing ? 22 : -14) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      alignment: Alignment.topLeft, // 轴心（左上角底座）为支点
+      // 轴心 = 底座圆心（15,15），不是容器左上角——
+      // 之前绕 (0,0) 转，摆动时底座会画出弧线脱位（v2.9.37 修）
+      alignment: const Alignment(-1 + 2 * 15 / 96, -1 + 2 * 15 / 150),
       child: SizedBox(
         width: 96,
         height: 150,
@@ -811,7 +825,11 @@ class _SeekRow extends StatelessWidget {
     return StreamBuilder<Duration>(
       stream: handler.player.positionStream,
       builder: (context, pos) {
-        final dur = handler.player.duration ?? Duration.zero;
+        // 切歌瞬间 setAudioSource 会把 player.duration 清零（加载完才恢复），
+        // 总时间闪 0——回退 mediaItem 预载时长（切歌即有，v2.9.36）
+        final dur = handler.player.duration ??
+            handler.mediaItem.value?.duration ??
+            Duration.zero;
         final cur = pos.data ?? Duration.zero;
         return Row(
           children: [

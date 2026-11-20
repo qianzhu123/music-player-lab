@@ -102,7 +102,11 @@ class _DraggableProgressBarState extends State<DraggableProgressBar> {
         return StreamBuilder<Duration>(
           stream: handler.player.positionStream,
           builder: (context, pos) {
-            final dur = handler.player.duration ?? Duration.zero;
+            // 切歌闪 0 修复（v2.9.36）：player.duration 在 setAudioSource
+            // 期间为 0，回退 mediaItem 预载时长
+            final dur = handler.player.duration ??
+                mi.data?.duration ??
+                Duration.zero;
             final cur = pos.data ?? Duration.zero;
             final frac = _dragFrac ??
                 (dur.inMilliseconds > 0

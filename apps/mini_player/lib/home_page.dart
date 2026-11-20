@@ -562,6 +562,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       prefixIcon: const Icon(Icons.search),
                       hintText: '搜歌名 / 歌手',
                       isDense: true,
+                      filled: false, // 透明背景主题下不垫实心色（v2.9.37）
                       border: const OutlineInputBorder(),
                       // 有内容才显示 X：点击清空并恢复完整列表
                       suffixIcon: filter.isEmpty

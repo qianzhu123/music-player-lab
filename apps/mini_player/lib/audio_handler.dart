@@ -229,11 +229,29 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       } else {
         // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
         final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
-        await player.setAudioSource(source);
+        try {
+          await player.setAudioSource(source);
+        } catch (e) {
+          // 网络拉流失败（离线/断连）：查 LockCaching 已完整落盘的缓存文件，
+          // 有就直接播文件——这就是离线重播兜底（v2.9.37 之前离线必炸）
+          final file = await source.cacheFile;
+          if (await file.exists()) {
+            await player.setFilePath(file.path);
+          } else {
+            rethrow;
+          }
+        }
       }
       await player.play();
+      _sourceLoaded = true;
       _cloudSkipStreak = 0; // 成功播放即清零连续跳过计数
-      if (localPath != null) OfflineStore.touch(song.id); // LRU: 最近使用
+      if (localPath != null) {
+        OfflineStore.touch(song.id); // LRU: 最近使用
+      } else {
+        // 播完的歌转存离线曲库（异步不阻塞）：LockCaching 缓存在 temp 目录
+        // 会被系统清理掉，转存 files 目录后离线必播
+        unawaited(_persistToOffline(song));
+      }
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
     } catch (e) {
@@ -260,6 +278,26 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       playError.value =
           '「${song.title}」播放失败（${_playFailReason(e, hasLocal: localPath != null)}）';
     }
+  }
+
+  /// 播完的歌转存离线曲库（v2.9.37）：等播完（processingState==completed）
+  /// 后把 LockCaching 已完整落盘的缓存拷进 OfflineStore。
+  Future<void> _persistToOffline(Song song) async {
+    try {
+      // 等这首歌播完（completed）：此刻缓存文件才完整
+      await player.processingStateStream
+          .firstWhere((s) => s == ProcessingState.completed)
+          .timeout(const Duration(minutes: 30));
+    } catch (_) {
+      return; // 超时/出错：放弃转存，下次播放再试
+    }
+    try {
+      // _playAt 创建的 LockCachingAudioSource 已随切歌 dispose，
+      // 直接按 URL 规则重算缓存路径
+      final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
+          .cacheFile;
+      if (await file.exists()) await OfflineStore.importFile(song.id, file);
+    } catch (_) {}
   }
 
   /// 播放失败原因归类（v2.9.36）：此前一律报「无本地缓存且连不上服务器」，
@@ -376,6 +414,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       } catch (_) {}
       if (localPath != null) {
         final dur = await player.setFilePath(localPath);
+        _sourceLoaded = true;
         if (posMs > 0 && dur != null && posMs < dur.inMilliseconds) {
           await player.seek(Duration(milliseconds: posMs));
         }
@@ -387,6 +426,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           final file = await cached.cacheFile;
           if (await file.exists()) {
             final dur = await player.setFilePath(file.path);
+            _sourceLoaded = true;
             if (posMs > 0 && dur != null && posMs < dur.inMilliseconds) {
               await player.seek(Duration(milliseconds: posMs));
             }
@@ -511,8 +551,19 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     return i;
   }
 
+  /// 恢复播放态后 player 可能还没挂音源（restoreLast 只加载了 mediaItem），
+  /// 此时点播放要先走 _playAt 建源（v2.9.37：修复恢复后点播放没声音）。
+  bool _sourceLoaded = false;
+
   @override
-  Future<void> play() async => player.play();
+  Future<void> play() async {
+    if (!_sourceLoaded && songQueue.isNotEmpty &&
+        index >= 0 && index < songQueue.length) {
+      await _playAt(index);
+      return;
+    }
+    await player.play();
+  }
 
   @override
   Future<void> pause() async {

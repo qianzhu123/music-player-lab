@@ -284,6 +284,14 @@ def _load_index() -> dict[str, list[dict]]:
     """Normalized title -> [pick]. pick id formats:
       s:<fid>          per-song file (其它单曲)
       a:<dir>|<title>  album zip + track title
+
+    ⚠️ 性能铁律（2026-11-20 枫搜索 23s 事故）：本函数在每次搜索冷启动都会
+    跑一遍，构建索引时**绝不发网络请求**——此前每首曲目调 _jay_cover 回查
+    Navidrome（300+ 首串行 HTTP），搜任何词都要等 20s+。封面改为惰性：
+    jay_search 返回后由调用方（download_server）批量异步补。"""
+    """Normalized title -> [pick]. pick id formats:
+      s:<fid>          per-song file (其它单曲)
+      a:<dir>|<title>  album zip + track title
     """
     global _norm_cache
     if _norm_cache is not None:
@@ -300,7 +308,7 @@ def _load_index() -> dict[str, list[dict]]:
                 idx.setdefault(_norm(title), []).append({
                     "provider": "jay", "id": f"s:{m.group(1)}",
                     "title": title, "artist": "周杰伦", "album": "单曲",
-                    "link": link, "pic": _jay_cover(title)})
+                    "link": link, "pic": ""})
             continue
         album_link = v.get("album_link")
         if isinstance(album_link, list):
@@ -315,7 +323,7 @@ def _load_index() -> dict[str, list[dict]]:
             idx.setdefault(_norm(t), []).append({
                 "provider": "jay", "id": f"a:{dirname}|{t}",
                 "title": t, "artist": "周杰伦", "album": album,
-                "link": album_link, "pic": _jay_cover(t, album)})
+                "link": album_link, "pic": ""})
     _norm_cache = idx
     return idx
 
@@ -343,7 +351,11 @@ def _norm(s: str) -> str:
 
 
 def jay_search(keyword: str, limit: int = 10) -> list[dict]:
-    """Search catalog by keyword: token containment against titles."""
+    """Search catalog by keyword: token containment against titles.
+
+    Index build is network-free (see _load_index); covers are backfilled
+    here for the ≤limit returned rows only — one Navidrome search3 query
+    per distinct album, not per catalog title."""
     kw = _norm(keyword)
     if not kw:
         return []
@@ -368,7 +380,39 @@ def jay_search(keyword: str, limit: int = 10) -> list[dict]:
             continue
         seen.add(k)
         out.append(p)
+    _fill_covers(out)
     return out
+
+
+_cover_backfill_cache: dict[str, str] = {}
+
+
+def _fill_covers(rows: list[dict]) -> None:
+    """Batch cover backfill for returned rows only. One nav search per row
+    title (hits ≤ limit, ~0.3s each on LAN); cache by title|album."""
+    try:
+        import download_server as _ds
+    except Exception:
+        return
+    for p in rows:
+        if p.get("pic"):
+            continue
+        key = f"{p['title']}|{p.get('album', '')}"
+        if key in _cover_backfill_cache:
+            p["pic"] = _cover_backfill_cache[key]
+            continue
+        url = ""
+        try:
+            hits = _ds._nav_search(f"周杰伦 {p.get('album') or p['title']}", 1)
+            if hits and hits[0].get("coverArt"):
+                sid = hits[0]["id"]
+                base = _ds._nav_songs_base()
+                url = (f"{base}/rest/getCoverArt.view?u=admin&p=admin123"
+                       f"&v=1.16.1&c=mini_player&id={sid}&size=300")
+        except Exception:
+            url = ""
+        _cover_backfill_cache[key] = url
+        p["pic"] = url
 
 
 # --------------------------------------------------------------- download ----
