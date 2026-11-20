@@ -111,6 +111,27 @@ class OfflineStore {
     return failed;
   }
 
+  /// 把已完整落盘的文件导入离线曲库（v2.9.37）：播完的歌自动转存
+  /// （LockCaching 的缓存在 temp 目录，系统「清理缓存」会清掉——
+  /// 转存到 files 目录后离线必播，这就是「播过的歌离线失灵」的根因）。
+  /// 先写 .part 再改名，避免半截文件冒充已缓存。
+  static Future<bool> importFile(String songId, File src) async {
+    try {
+      if (!await src.exists()) return false;
+      final len = await src.length();
+      if (len < 1024) return false; // 防空/残文件入库
+      final f = await _fileOf(songId);
+      if (await f.exists()) return true;
+      final tmp = File('${f.path}.part');
+      await src.copy(tmp.path);
+      await tmp.rename(f.path);
+      await enforceLimit();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 超上限时按最久未播（mtime 最旧）淘汰，直到回到上限内。
   static Future<void> enforceLimit() async {
     try {

@@ -36,7 +36,11 @@ def _gd_pic(pic_id) -> str:
 
 
 def gd_search(keyword: str, limit: int = 8) -> list[dict]:
-    """Search netease source via aggregator. Normalizes to ingest pick format."""
+    """Search netease source via aggregator. Normalizes to ingest pick format.
+
+    ⚠️ 性能（2026-11-20）：_gd_pic 每行一次聚合 API 调用（8 行串行 8.8s），
+    已移出搜索路径——gd 行 pic 留空走 App 端图标兜底。要封面时用
+    resolve_pic 单行解析（详情/下载路径调用）。"""
     d = _get({"types": "search", "source": "netease", "name": keyword,
               "count": limit, "pages": 1})
     out = []
@@ -48,8 +52,8 @@ def gd_search(keyword: str, limit: int = 8) -> list[dict]:
             "title": r.get("name") or "",
             "artist": " / ".join(artists) if artists else "",
             "album": r.get("album") or "",
-            # v2.9.34: gd gives pic_id; resolve once per row (cheap, cached CDN)
-            "pic": _gd_pic(r.get("pic_id")),
+            "pic": "",  # see docstring: per-row pic API too slow for search
+            "pic_id": str(r.get("pic_id") or ""),
             "fee": 0,
             "hot": None,
             # 提示下载端这是聚合源直链下载（listen 走 gd_url）

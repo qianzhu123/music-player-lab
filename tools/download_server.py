@@ -467,9 +467,20 @@ def _quality_score(kw: str, r: dict) -> float:
     score = 0.0
     hot = r.get("hot")
     # ① 热度（netease/eapi=0-100；migu=播放数压到 0-100）
+    # ⚠️ 阿杰枫事故：单字 kw（「枫」）无 want_artist，eapi 翻唱 hot=100 拿
+    #    400 分，migu 正版 3.4 亿播放归一后只有 60 分——同名时 750 平分
+    #    翻唱反居首被下载。修正：eapi/netease 的 hot 是**百分比榜单热度**
+    #    不是播放量，满值 100 只说明「是热歌」不说明「是原曲」；migu 播放数
+    #    3 亿+是国民级证据。给播放数制源更高的归一上限，并给「极低热度+
+    #    标题全等」的候选（无名翻唱特征）降权。
     if hot is not None:
         h = float(hot)
-        score += (min(h, 100.0) if h <= 100 else min(100.0, 20 + h / 1e7 * 80)) * 4  # 0-400
+        if h <= 100:
+            score += h * 3  # 榜单热度：0-300
+        else:
+            # 播放数制（migu）：1e5=少量听众，1e7=热歌，1e8+=国民级
+            score += min(400.0, 20 + h / 1e7 * 80) if h < 1e7 else \
+                min(400.0, 100 + (h / 1e8) * 300)
     # ② 标题精确度：清理括号后缀（如「晴天 (原唱 周杰伦)」→「晴天」）后
     #    与期望标题全等是正版的最强信号
     title_clean = re.sub(r"（[^）]*）|\([^)]*\)", "", raw_title).strip()
@@ -491,6 +502,9 @@ def _quality_score(kw: str, r: dict) -> float:
         score += 250 if exact_hit else 60
         if want_title and title_clean_n == want_title and exact_hit:
             score += 150
+    elif want_artist and artist and want_artist not in artist:
+        # 明确的期望歌手但候选歌手对不上（cover 换人）：重罚
+        score -= 200
     # ④ 坏标记重罚（标题/歌手/专辑任一命中都算）
     blob = title + artist + _norm_txt(r.get("album") or "")
     for m in _BAD_MARKS:
@@ -1456,6 +1470,59 @@ class Handler(BaseHTTPRequestHandler):
         if pick is None:
             self._send(404, {"error": "song not found in search results"})
             return
+        # 反盗版最后闸（阿杰枫事故）：kw 带歌手而选中结果歌手对不上时，
+        # 不直接下——在同源结果里挑「标题全等+歌手全等」的最优候选。
+        # 用户点到的可能只是排序旧版残留/手滑点的翻唱行。
+        kw_full = (body.get("kw") or "").strip()
+        words = [w for w in kw_full.split() if w]
+        if len(words) >= 2:
+            want_a = _norm_txt(words[-1])
+            pick_a = _norm_txt(pick.get("artist") or "")
+            pick_parts = [p for p in re.split(r"[,/&、]", pick_a) if p]
+            if want_a and want_a not in pick_parts:
+                want_t = _norm_txt("".join(words[:-1]))
+                t_of = lambda r: _norm_txt(
+                    re.sub(r"（[^）]*）|\([^)]*\)", "",
+                           r.get("title") or "").strip())
+                scored = sorted(results, key=lambda r: _quality_score(kw_full, r),
+                                reverse=True)
+                # 优先「标题全等 + 歌手命中」；只歌手命中、标题不沾边的
+                # （布拉格广场事故）不收——那是把翻唱换成了别的歌，同样错。
+                better = next(
+                    (r for r in scored
+                     if want_a in _norm_txt(r.get("artist") or "")
+                     and t_of(r) == want_t), None)
+                if better is not None:
+                    pick = dict(better)
+                    song_id = str(pick["id"])
+                    print(f"[antipiracy] redirected {provider}:{song_id} "
+                          f"-> {pick.get('title')} - {pick.get('artist')}")
+                elif want_t:
+                    # 本源没有正版（eapi 对周杰伦 VIP 曲全是翻唱）：
+                    # 转 jay 源（正版目录仓，专辑 zip 缓存后秒出）
+                    try:
+                        jhits = provider_jay.jay_search(kw_full, 5)
+                        jpick = next(
+                            (h for h in jhits
+                             if _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
+                                                 h.get("title") or "").strip())
+                             == want_t), None)
+                        if jpick is not None:
+                            key_j = _job_key("jay", jpick["id"])
+                            with _lock:
+                                if key_j in _jobs and _jobs[key_j]["state"] == "downloading":
+                                    self._send(200, {"ok": True, "already": True})
+                                    return
+                                _jobs[key_j] = {
+                                    "name": f"{jpick['title']} - {jpick['artist']}",
+                                    "state": "downloading"}
+                            threading.Thread(
+                                target=_run_download, args=("jay", jpick),
+                                daemon=True).start()
+                            self._send(200, {"ok": True, "via": "jay"})
+                            return
+                    except Exception as _je:
+                        print(f"[antipiracy] jay fallback failed: {_je}")
         key = _job_key(provider, song_id)
         with _lock:
             if key in _jobs and _jobs[key]["state"] == "downloading":
