@@ -62,10 +62,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> _count() async {
     try {
       final s = await widget.client.allSongs();
-      // 与曲库页同口径：排除回收站（隐藏）的歌，两端数字一致（v2.9.26）
-      final hidden = await ListStore.hiddenIds();
-      final visible = s.where((x) => !hidden.contains(x.id)).length;
-      if (mounted) setState(() => localCount = visible);
+      // v2.9.39 起没有隐藏名单：服务端列表即全量（删除=真移出曲库）
+      if (mounted) setState(() => localCount = s.length);
     } catch (_) {}
   }
 
@@ -412,33 +410,13 @@ class _LibraryPageState extends State<LibraryPage> {
       }
       return;
     }
-    // 隐藏回收站里的歌。排序不再本地覆盖：allSongs 已按服务端顺序
-    // （电脑管理页拖动的顺序）排好，本地顺序表彻底退役，两端一致。
-    // 在线时再并入服务端隐藏名单：任一设备删的歌全端都看不见（v2.9.36），
-    // 并顺手把本机回收站 id 补推上去（离线期删除的补同步）。
-    var hidden = await ListStore.hiddenIds();
-    if (widget.client.online) {
-      final serverHidden = await ListStore.fetchServerHidden(_serverBase);
-      if (serverHidden != null) {
-        final meta = {
-          for (final song in s)
-            song.id: TrashItem(
-                id: song.id,
-                title: song.title,
-                artist: song.artist,
-                album: song.album,
-                coverId: song.coverId,
-                duration: song.duration,
-                deletedAtMs: 0,
-                order: 0)
-        };
-        // 别端删的歌落进本机回收站，恢复面板能看到/撤销（带歌名元数据）
-        await ListStore.adoptServerHidden(serverHidden, meta);
-        hidden = {...hidden, ...serverHidden};
-        await ListStore.pushServerHidden(_serverBase, hidden);
-      }
-    }
-    var visible = s.where((x) => !hidden.contains(x.id)).toList();
+    // v2.9.39 起废除隐藏名单：删除=服务端把文件移进 library_trash（真删），
+    // 扫描后所有端自然消失，不存在「隐藏却找不到」的状态。服务端列表即全量。
+    // 顺手清掉旧版本遗留的本地 hidden 记录（曾导致删了的歌又冒回来）。
+    await ListStore.clearLegacyHidden();
+    // 排序不再本地覆盖：allSongs 已按服务端顺序（电脑管理页拖动的顺序）
+    // 排好，本地顺序表彻底退役，两端一致。
+    var visible = s.toList();
     // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
     visible = await PinnedStore.apply(visible, (s) => s.id);
     if (mounted) setState(() => songs = visible);
@@ -477,42 +455,48 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   /// 按歌曲对象删除（不用下标：列表变动后下标会错位，弹窗会报错歌名）。
-  void _deleteSong(Song song) {
+  /// v2.9.39 真删除语义：调服务端 /song_trash 把音频文件移出曲库目录
+  /// （进 library_trash，Navidrome 扫描不到），全端刷新后自然消失——
+  /// 不再有任何隐藏名单，杜绝「显示已删/实际还在」或反过来「找不到」。
+  Future<void> _deleteSong(Song song) async {
     final list = (songs ?? []).toList();
     final i = list.indexWhere((s) => s.id == song.id);
     if (i == -1) return;
-    final idsInOrder = list.map((s) => s.id).toList();
     setState(() => list.removeAt(i));
     setState(() => songs = list);
-    ListStore.moveToTrash([
-      TrashItem(
-        id: song.id,
-        title: song.title,
-        artist: song.artist,
-        album: song.album,
-        coverId: song.coverId,
-        duration: song.duration,
-        deletedAtMs: DateTime.now().millisecondsSinceEpoch,
-        order: i,
-      )
-    ], idsInOrder);
-    // 全端隐藏（v2.9.36）：并入服务端隐藏名单，所有设备刷新后都看不到。
-    // 撤销时 unhide。fire-and-forget：离线时名单仍在本机生效，下次联网补推。
-    ListStore.pushServerHidden(_serverBase, [song.id]);
+    var serverOk = false;
+    if (widget.client.online) {
+      try {
+        final r = await http
+            .post(Uri.parse('$_serverBase/song_trash'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({'id': song.id}))
+            .timeout(const Duration(seconds: 10));
+        serverOk = r.statusCode == 200;
+      } catch (_) {}
+    }
+    if (!serverOk) {
+      // 服务端不可达：回滚 UI（离线不允许假删除，那是 v2.9.36 的教训）
+      setState(() => songs = (songs ?? [])..insert(i.clamp(0, (songs ?? []).length), song));
+      if (mounted) showAppToast(context, '删除失败：无法连接下载服务，请联网后重试');
+      return;
+    }
     // showAppToast 内部先 clearSnackBars，不会队列堆积
     showAppToast(
       context,
-      '已删除「${song.title}」，30 天内可在「我的」中恢复',
+      '已删除「${song.title}」，可在「我的-回收站」恢复',
       action: SnackBarAction(
         label: '撤销',
         onPressed: () async {
-          await ListStore.restoreFromTrash(song.id);
-          await ListStore.unhideServer(_serverBase, song.id);
+          try {
+            await http.post(Uri.parse('$_serverBase/song_trash/restore'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({'id': song.id}));
+          } catch (_) {}
           if (mounted) _load();
         },
       ),
     );
-    if (mounted) _load(); // 撤销后也刷新列表
   }
 
   @override

@@ -134,11 +134,8 @@ class _MinePageState extends State<MinePage> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<TrashItem>>(
-      future: ListStore.trash(),
-      builder: (context, snap) {
-        final trashCount = snap.data?.length ?? 0;
-        return Scaffold(
+    return Builder(builder: (context) {
+      return Scaffold(
           appBar: AppBar(title: const Text('我的')),
           body: ListView(
             children: [
@@ -250,10 +247,9 @@ class _MinePageState extends State<MinePage> {
                     builder: (_) => RecentDownloadsPage(serverBase: _serverBase))),
               ),
               ListTile(
-                leading: Icon(Icons.delete_outline,
-                    color: trashCount > 0 ? Colors.orange : Colors.grey),
+                leading: const Icon(Icons.delete_outline, color: Colors.grey),
                 title: const Text('回收站'),
-                subtitle: const Text('删除的歌保留 30 天，可恢复',
+                subtitle: const Text('已删除的歌曲，可恢复或彻底删除',
                     style: TextStyle(fontSize: 12)),
                 onTap: _openTrash,
               ),
@@ -314,12 +310,12 @@ class _MinePageState extends State<MinePage> {
         ],
           ),
         );
-      },
-    );
+    });
   }
 }
 
-/// 回收站：30 天内可恢复，可手动彻底删除。
+/// 回收站（v2.9.39 起改为服务端回收站）：列出服务端 library_trash 里的歌，
+/// 恢复=移回曲库目录并触发扫描，彻底删除=物理删除文件。
 class TrashPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -329,8 +325,31 @@ class TrashPage extends StatefulWidget {
   State<TrashPage> createState() => _TrashPageState();
 }
 
+class _ServerTrashItem {
+  final String id, title, artist, album, file;
+  final int ts;
+  _ServerTrashItem.fromJson(Map<String, dynamic> j)
+      : id = (j['id'] ?? '') as String,
+        title = (j['title'] ?? '') as String,
+        artist = (j['artist'] ?? '') as String,
+        album = (j['album'] ?? '') as String,
+        file = (j['file'] ?? '') as String,
+        ts = (j['ts'] ?? 0) as int;
+
+  String get agoLabel {
+    final d = DateTime.now().millisecondsSinceEpoch - ts;
+    final days = d ~/ 86400000;
+    if (days <= 0) return '今天删除';
+    return '$days 天前删除';
+  }
+}
+
 class _TrashPageState extends State<TrashPage> {
-  List<TrashItem>? items;
+  List<_ServerTrashItem>? items;
+  bool failed = false;
+  String? _pendingPurge;
+
+  String get _base => serverBase(widget.client.server);
 
   @override
   void initState() {
@@ -339,29 +358,46 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   Future<void> _load() async {
-    await ListStore.purgeExpired();
-    final t = await ListStore.trash();
-    t.sort((a, b) => b.deletedAtMs.compareTo(a.deletedAtMs));
-    if (mounted) setState(() => items = t);
+    try {
+      final r = await http
+          .get(Uri.parse('$_base/song_trash'))
+          .timeout(const Duration(seconds: 8));
+      final j = jsonDecode(r.body) as Map<String, dynamic>;
+      final list = ((j['items'] as List? ?? []))
+          .map((e) => _ServerTrashItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+      list.sort((a, b) => b.ts.compareTo(a.ts));
+      if (mounted) setState(() {
+        items = list;
+        failed = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() { items = []; failed = true; });
+    }
   }
 
-  void _restore(TrashItem t) async {
-    await ListStore.restoreFromTrash(t.id);
-    // 全端隐藏同步（v2.9.36）：恢复=从服务端隐藏名单移除，所有设备重新可见
-    if (widget.client.online) {
-      await ListStore.unhideServer(serverBase(widget.client.server), t.id);
+  Future<void> _restore(_ServerTrashItem t) async {
+    try {
+      await http.post(Uri.parse('$_base/song_trash/restore'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'id': t.id}))
+          .timeout(const Duration(seconds: 15));
+      if (mounted) showAppToast(context, '「${t.title}」已恢复到曲库');
+    } catch (_) {
+      if (mounted) showAppToast(context, '恢复失败：无法连接下载服务');
     }
     await _load();
-    if (mounted) {
-      showAppToast(context, '「${t.title}」已恢复到首页列表');
-    }
   }
 
-  void _purge(TrashItem t) async {
-    await ListStore.purgeForever(t.id);
-    // 永久清除同样要出服务端名单（否则文件还在却永远被过滤）
-    if (widget.client.online) {
-      await ListStore.unhideServer(serverBase(widget.client.server), t.id);
+  void _purge(_ServerTrashItem t) async {
+    try {
+      await http.post(Uri.parse('$_base/song_trash/purge'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'id': t.id}))
+          .timeout(const Duration(seconds: 15));
+      if (mounted) showAppToast(context, '「${t.title}」已彻底删除');
+    } catch (_) {
+      if (mounted) showAppToast(context, '删除失败：无法连接下载服务');
     }
     await _load();
   }
@@ -377,29 +413,19 @@ class _TrashPageState extends State<TrashPage> {
       body: items == null
           ? const Center(child: CircularProgressIndicator())
           : items!.isEmpty
-              ? const Center(child: Text('回收站是空的', style: TextStyle(color: Colors.grey)))
+              ? Center(
+                  child: Text(
+                      failed ? '无法连接下载服务' : '回收站是空的',
+                      style: const TextStyle(color: Colors.grey)))
               : ListView.builder(
                   itemCount: items!.length,
                   itemBuilder: (context, i) {
                     final t = items![i];
-                    final days = ListStore.daysLeft(t);
                     return ListTile(
-                      leading: t.coverId != null
-                          ? ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: CachedNetworkImage(
-                                imageUrl: widget.client.coverUrl(t.coverId!, size: 120),
-                                width: 48,
-                                height: 48,
-                                fit: BoxFit.cover,
-                                errorWidget: (_, __, ___) =>
-                                    const Icon(Icons.music_off, size: 36),
-                              ),
-                            )
-                          : const Icon(Icons.music_off, size: 36),
+                      leading: const Icon(Icons.music_off, size: 36),
                       title: Text(t.title,
                           maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${t.artist} · $days 天后自动清除',
+                      subtitle: Text('${t.artist} · ${t.agoLabel}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
@@ -433,8 +459,6 @@ class _TrashPageState extends State<TrashPage> {
                 ),
     );
   }
-
-  String? _pendingPurge;
 }
 
 /// 最近播放页（v2.9.26）：我的页收起为入口后的完整记录页，

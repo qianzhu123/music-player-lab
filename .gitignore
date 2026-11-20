@@ -27,4 +27,11 @@ temp/updater_server.log
 
 # runtime state (server order persistence)
 temp/server_order.json
+
+# v2.9.39 server-side trash: trashed audio files + trash metadata (runtime state)
+library_trash/
+temp/song_trash.json
+temp/download_server.log
+temp/_sf.json
+temp/_sf2.json
 jay_cache/
