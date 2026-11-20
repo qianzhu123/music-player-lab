@@ -332,8 +332,8 @@ class _VinylCover extends StatelessWidget {
               RotationTransition(
                 turns: spin,
                 child: Container(
-                  width: 280,
-                  height: 280,
+                  width: 270,
+                  height: 270,
                   decoration: const BoxDecoration(
                     shape: BoxShape.circle,
                     // 黑胶外圈：径向渐变模拟盘面光泽 + 纹理细沟
@@ -375,11 +375,11 @@ class _VinylCover extends StatelessWidget {
                   ),
                 ),
               ),
-              // ---- 唱针臂（不随盘转）：底座轴心在盘右上角外，
-              // 未播放竖直垂在盘外，播放摆下针头搭盘缘（v2.9.38 参照图）----
+              // ---- 唱针臂（不随盘转）：底座整体在盘右缘之外
+              //（v2.9.39 第三次重做，用户 11-21：根必须在盘外）----
               Positioned(
-                top: 0,
-                right: 0,
+                left: 284,
+                top: 2,
                 child: _ToneArm(playing: playing),
               ),
             ],
@@ -516,31 +516,34 @@ class _ToneArm extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // v2.9.38 按参照图重做（用户 11-20 点单）：
-    // 未播放 = 臂竖直（贴着右侧底座垂下，针头在盘外）；
-    // 播放 = 绕底座圆心顺时针摆 ~39°，针头落在唱片**外缘**（不进盘心）。
-    // 几何：盘 280 圆心 (160,160) 半径 140；底座圆心 (216,16)，
-    // 距盘心 154.5；臂长 116，与圆相交需偏转 60.3°（对盘心连线），
-    // 竖直方向与盘心连线夹角 21.3° → 摆 39° 恰好搭在盘缘。
-    // 结构：底座在容器顶端，臂杆竖直向下长 132，针头在杆末端。
-    // 摆动角以底座圆心 (16,16) 为轴——AnimatedRotation alignment 换算：
-    // Alignment(x,y) 里 (-1,-1)=左上角，底座圆心 = (-1+2*16/120, -1+2*16/150)。
+    // v2.9.39 第三次重做（用户 11-21 两连否后的最终几何）：
+    // 用户核心不满 = 唱臂根部一直在盘上方、臂垂进盘里。参照 QQ 音乐：
+    // **底座必须立在唱片外右上角，臂竖直垂在唱片外缘右侧**——未播放
+    // 完全不碰盘；播放时绕底座轴心顺时针摆 ~18°，针头搭上盘面外缘带。
+    //
+    // 几何（Stack 320×320，盘 270 → 盘心 (160,160) 半径 135，
+    // 盘右缘 x=295）：底座圆心放 (308,26)——在盘缘外右上角。
+    // 臂长 108，竖直垂下时针头 (308,134)：距盘心 √(148²+26²)=150 > 135，盘外。
+    // 播放摆 18° 后针头落 (241,129)：距盘心 112 ∈ (90,135) 盘面外缘带。
+    // 摆动轴 = 底座圆心 (16,16)（容器内坐标）——AnimatedRotation 的
+    // alignment 换算：Alignment(x,y) 里 (-1,-1)=左上角，圆心 =
+    // (-1 + 2*16/96, -1 + 2*16/160)。
     return AnimatedRotation(
-      turns: (playing ? 39 : 0) / 360,
+      turns: (playing ? 18 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      alignment: const Alignment(-1 + 2 * 16 / 120, -1 + 2 * 16 / 150),
+      alignment: const Alignment(-1 + 2 * 16 / 96, -1 + 2 * 16 / 160),
       child: SizedBox(
-        width: 120,
-        height: 150,
+        width: 96,
+        height: 160,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 底座（轴心）：固定在右上，不随播放位移
+            // 底座（轴心）：容器顶端，圆心即摆动轴
             Positioned(
-              left: 1, top: 1,
+              left: 2, top: 2,
               child: Container(
-                width: 30, height: 30,
+                width: 28, height: 28,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const RadialGradient(colors: [
@@ -553,9 +556,9 @@ class _ToneArm extends StatelessWidget {
             ),
             // 臂杆：竖直向下（未播放态），金色渐变
             Positioned(
-              left: 13, top: 14,
+              left: 13, top: 15,
               child: Container(
-                width: 6, height: 112,
+                width: 6, height: 108,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(3),
                   gradient: const LinearGradient(
@@ -568,7 +571,7 @@ class _ToneArm extends StatelessWidget {
             ),
             // 唱针头：杆末端
             Positioned(
-              left: 4, top: 124,
+              left: 4, top: 121,
               child: Container(
                 width: 24, height: 16,
                 decoration: BoxDecoration(

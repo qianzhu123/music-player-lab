@@ -34,6 +34,8 @@ import provider_jay  # noqa: E402  (Jay Chou catalog via ctfile, v2.9.31)
 import qr_login as qrl  # noqa: E402  (QR scan login for netease MUSIC_U)
 
 LIB = ROOT / "library"
+TRASH_LIB = ROOT / "library_trash"  # 回收目录（不在 Navidrome 音乐目录内，扫描不可见）
+TRASH_META = ROOT / "temp" / "song_trash.json"
 ORDER_FILE = ROOT / "temp" / "server_order.json"
 
 # job registry: id -> {name, state}; 完成时间戳（GC 用）
@@ -137,6 +139,116 @@ def _delete_song(sid: str) -> tuple[bool, str]:
         return True, f"已删除 {len(removed)} 个文件"
     except Exception as e:
         return False, f"delete failed: {e}"
+
+
+# ---- 服务端回收站（v2.9.39）：删除=移出音乐目录，恢复=移回 ----------
+# 语义（用户 2026-11-21 定案）：禁止「隐藏导致找不到」——删除不再是
+# 隐藏名单（v2.9.36 方案会因本地缓存回推出现复隐藏死循环），而是把
+# 文件移进 library_trash/（Navidrome 扫描不到）+ 触发扫描，所有端
+# 刷新后自然消失；恢复移回 library/ 再扫描。元数据（歌名/歌手/删除
+# 时间）存 temp/song_trash.json。
+
+def _load_trash_meta() -> list[dict]:
+    try:
+        return json.loads(TRASH_META.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save_trash_meta(items: list[dict]):
+    TRASH_META.parent.mkdir(parents=True, exist_ok=True)
+    TRASH_META.write_text(
+        json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _song_trash(sid: str) -> tuple[bool, str]:
+    """把 song id 对应的库文件移进 library_trash/，登记元数据，触发扫描。"""
+    try:
+        server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+        q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
+                                    "c": "web_admin", "f": "json", "id": sid})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        d = json.loads(opener.open(f"{server}/rest/getSong.view?{q}", timeout=15).read())
+        song = d.get("subsonic-response", {}).get("song")
+        if not song:
+            return False, "song not found"
+        artist = _sanitize(song.get("artist", ""))
+        title = _sanitize(song.get("title", ""))
+        moved = []
+        TRASH_LIB.mkdir(parents=True, exist_ok=True)
+        for ext in (".mp3", ".lrc", ".flac", ".m4a"):
+            f = LIB / f"{artist} - {title}{ext}"
+            if f.exists():
+                # 同名已入回收站：覆盖（重复删除同一首不报错）
+                dest = TRASH_LIB / f.name
+                if dest.exists():
+                    dest.unlink()
+                f.rename(dest)
+                moved.append(f.name)
+        if not moved:
+            return False, f"file not found for {artist} - {title}"
+        meta = _load_trash_meta()
+        meta = [m for m in meta if m.get("id") != sid]
+        meta.insert(0, {
+            "id": sid,
+            "title": song.get("title", ""),
+            "artist": song.get("artist", ""),
+            "album": song.get("album", ""),
+            "file": moved[0],
+            "ts": int(time.time()),
+        })
+        _save_trash_meta(meta)
+        order = _load_order()
+        if sid in order:
+            order.remove(sid)
+            _save_order(order)
+        _trigger_scan()
+        return True, f"已移入回收站: {moved[0]}"
+    except Exception as e:
+        return False, f"trash failed: {e}"
+
+
+def _song_restore(sid: str) -> tuple[bool, str]:
+    """从回收站移回 library/ 并触发扫描（App 回收站「恢复」）。"""
+    try:
+        meta = _load_trash_meta()
+        item = next((m for m in meta if m.get("id") == sid), None)
+        if item is None:
+            return False, "not in trash"
+        src = TRASH_LIB / item["file"]
+        if not src.exists():
+            return False, f"trash file missing: {item['file']}"
+        # 同名安全：库里有新同名文件时后缀避让，不覆盖
+        dest = LIB / item["file"]
+        if dest.exists():
+            stem, ext = src.stem, src.suffix
+            dest = LIB / f"{stem} (恢复){ext}"
+        src.rename(dest)
+        _save_trash_meta([m for m in meta if m.get("id") != sid])
+        _trigger_scan()
+        return True, f"已恢复: {dest.name}"
+    except Exception as e:
+        return False, f"restore failed: {e}"
+
+
+def _song_purge(sid: str) -> tuple[bool, str]:
+    """回收站彻底删除：真删文件 + 清元数据（不可恢复）。"""
+    try:
+        meta = _load_trash_meta()
+        item = next((m for m in meta if m.get("id") == sid), None)
+        if item is None:
+            return False, "not in trash"
+        src = TRASH_LIB / item["file"]
+        if src.exists():
+            src.unlink()
+        # 同名 lrc 一并清
+        lrc = TRASH_LIB / (src.stem + ".lrc")
+        if lrc.exists():
+            lrc.unlink()
+        _save_trash_meta([m for m in meta if m.get("id") != sid])
+        return True, "已彻底删除"
+    except Exception as e:
+        return False, f"purge failed: {e}"
 
 
 # ---- 自定义音频：上传 + 裁剪片段（v2.9.25）----------------------------------
@@ -1056,14 +1168,18 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/health":
             self._send(200, {"ok": True})
         elif u.path == "/library":
+            # v2.9.39 起不再过滤 hidden 名单（删除=文件进回收目录，
+            # Navidrome 扫描后自然不存在；保留 hidden 读取仅为兼容旧客户端）
             order = _load_order()
-            hidden = set(_load_hidden())
-            songs = [s for s in _nav_songs() if s["id"] not in hidden]
+            songs = _nav_songs()
             idx = {sid: i for i, sid in enumerate(order)}
             # 已排序过的歌按 order 位置；新入库的不在 order 里排最前（组内 created 倒序）
             songs.sort(key=lambda s: (idx[s["id"]],) if s["id"] in idx
                        else (-1, 0))
             self._send(200, {"songs": songs})
+        elif u.path == "/song_trash":
+            # GET /song_trash -> 服务端回收站列表
+            self._send(200, {"items": _load_trash_meta()})
         elif u.path == "/order":
             if self.command == "GET":
                 self._send(200, {"order": _load_order()})
@@ -1315,27 +1431,39 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": f"bad order: {e}"})
             return
         if self.path == "/hidden":
-            # POST /hidden {hidden:[ids]}  覆盖保存全端隐藏名单
-            # POST /hidden/unhide {id}     撤销隐藏（回收站恢复时调）
-            try:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                ids = [str(x) for x in body.get("hidden", [])]
-                _save_hidden(ids)
-                self._send(200, {"ok": True})
-            except Exception as e:
-                self._send(400, {"error": f"bad hidden: {e}"})
+            # v2.9.39 兼容保留：旧客户端还会推，直接空转（不再生效）。
+            # 删除语义已改为服务端回收站（/song_trash 系列）。
+            self._send(200, {"ok": True})
             return
         if self.path == "/hidden/unhide":
+            self._send(200, {"ok": True})
+            return
+        if self.path == "/song_trash":
+            # POST /song_trash {id} — 删除（移入回收目录）
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                sid = str(body.get("id", ""))
-                ids = _load_hidden()
-                if sid in ids:
-                    ids.remove(sid)
-                    _save_hidden(ids)
-                self._send(200, {"ok": True})
+                ok, msg = _song_trash(str(body.get("id", "")))
+                self._send(200 if ok else 400, {"ok": ok, "msg": msg})
             except Exception as e:
-                self._send(400, {"error": f"bad unhide: {e}"})
+                self._send(400, {"error": f"bad trash: {e}"})
+            return
+        if self.path == "/song_trash/restore":
+            # POST /song_trash/restore {id} — 回收站恢复
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                ok, msg = _song_restore(str(body.get("id", "")))
+                self._send(200 if ok else 400, {"ok": ok, "msg": msg})
+            except Exception as e:
+                self._send(400, {"error": f"bad restore: {e}"})
+            return
+        if self.path == "/song_trash/purge":
+            # POST /song_trash/purge {id} — 彻底删除（不可恢复）
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                ok, msg = _song_purge(str(body.get("id", "")))
+                self._send(200 if ok else 400, {"ok": ok, "msg": msg})
+            except Exception as e:
+                self._send(400, {"error": f"bad purge: {e}"})
             return
         if self.path == "/stats":
             # POST /stats {dev, snapshot} -> 覆盖保存该设备快照（幂等）
