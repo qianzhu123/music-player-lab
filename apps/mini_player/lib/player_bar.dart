@@ -99,33 +99,6 @@ class _PlayerFullState extends State<PlayerFull>
                     backgroundColor: Colors.transparent,
                     leading: BackButton(color: Colors.white),
                   ),
-                  // v2.9.42：QQ 式信息区**在页面上部**（参照 QQ 全屏图 #9：
-                  // 返回键下方就是左对齐大标题），不是压在唱片下方
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 4, 28, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item?.title ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 6),
-                        Text(item?.artist ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: Colors.grey.shade400, fontSize: 14)),
-                        const SizedBox(height: 10),
-                        _MiniLyrics(
-                          client: handler.client,
-                          handler: handler,
-                          onTap: _gotoLyrics,
-                        ),
-                      ],
-                    ),
-                  ),
                   Expanded(
                     flex: 5,
                     // v2.9.34：封面 ↔ 歌词左右滑动切换（PageView），
@@ -151,6 +124,33 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                   const SizedBox(height: 20),
+                  // v2.9.43：信息区移回唱片下方左对齐（v2.9.42 放页面顶部是
+                  // 对用户反馈的误读，用户实际要的是"不许在顶部"）
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item?.title ?? '',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 6),
+                        Text(item?.artist ?? '',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: Colors.grey.shade400, fontSize: 14)),
+                        const SizedBox(height: 10),
+                        _MiniLyrics(
+                          client: handler.client,
+                          handler: handler,
+                          onTap: _gotoLyrics,
+                        ),
+                      ],
+                    ),
+                  ),
                   const Spacer(),
                   const _SeekRow(),
                   // v2.9.34 单行操作：模式 ‹‹ 播放 ›› 队列 设置（六键一行）
@@ -334,8 +334,8 @@ class _VinylCover extends StatelessWidget {
         } else {
           if (spin.isAnimating) spin.stop();
         }
-        // 布局（v2.9.42）：唱片居中 + 唱针臂右上角（不转）。
-        // 信息区（歌名/歌手/当前句）已上移到页面顶部 QQ 位；盘下不再放歌词。
+        // 布局（v2.9.43）：唱片居中 + QQ 式大长臂（杆 120 = 盘半径 0.89，
+        // v2.9.42 杆 56 太小被用户否掉）；信息区在盘下，不再放页面顶部。
         return Center(
           child: SizedBox(
             width: 320,
@@ -392,11 +392,11 @@ class _VinylCover extends StatelessWidget {
                   ),
                 ),
               ),
-              // ---- 唱针臂（不随盘转）：QQ 式——底座立在盘右上角外，
-              // 未播放臂垂直悬空（针尖距盘心 141，不碰盘），播放摆落压外缘
+              // ---- 唱针臂（不随盘转）：QQ 式大长臂——底座立在盘右上角外，
+              // 未播放臂垂直悬空（针尖距盘心 152，不碰盘），播放摆 22° 落外缘带
               Positioned(
-                left: 256,
-                top: -4,
+                left: 198,
+                top: -12,
                 child: _ToneArm(playing: playing),
               ),
             ],
@@ -502,11 +502,13 @@ class _MiniLyricsState extends State<_MiniLyrics> {
 /// （针尖距盘心 141 > 135 绝不碰盘）**；播放时绕轴心顺时针摆 22°，
 /// 针尖落到距盘心 124 = 盘面外缘带，且 > 90 不进中心图像。
 ///
-/// 几何验算（叠在 320×320 Stack，盘心 (160,160) 半径 135，中心图 90）：
-/// 容器 100×150 @ left:256, top:-4 → 轴心 (22,22) = 全局 (278,18)，
-/// 距盘心 184.6 ✓ 盘外。轴心到针尖长 65（杆 56 + 头心 9），
-/// 针尖全局 (278,83)：未播放距盘心 140.9 ✓ 悬空；摆 22° 后针尖
-/// (253.7,78.3) 距盘心 124.3 ∈ (92,133) ✓ 外缘带，不进中心图像。
+/// 几何验算（叠在 320×320 Stack，盘心 (160,160) 半径 135，中心图 90；
+/// v2.9.43 大长臂重做，v2.9.42 杆 56 比例失衡被否）：
+/// 容器 140×170 @ left:198, top:-12 → 轴心 local(110,18) = 全局 (308,6)，
+/// 距盘心 213.6 ✓ 盘外。轴心到针尖长 120（杆 120 = 0.89×盘半径，QQ 比例），
+/// 针尖全局 (308,126)：未播放距盘心 151.9 ✓ 悬空（针头左缘 296 > 该高度
+/// 盘缘 290.6，头罩也不擦盘）；摆 22° 后针尖 (263,117.3) 距盘心
+/// 111.6 ∈ (92,133) ✓ 外缘带，不进中心图像。
 class _ToneArm extends StatelessWidget {
   final bool playing;
   const _ToneArm({required this.playing});
@@ -517,16 +519,16 @@ class _ToneArm extends StatelessWidget {
       turns: (playing ? 22 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      alignment: const Alignment(-1 + 2 * 22 / 100, -1 + 2 * 22 / 150),
+      alignment: const Alignment(-1 + 2 * 110 / 140, -1 + 2 * 18 / 170),
       child: SizedBox(
-        width: 100,
-        height: 150,
+        width: 140,
+        height: 170,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 底座（轴心）：QQ 式小圆座，轴心即摆动轴 (22,22)
+            // 底座（轴心）：QQ 式圆座，轴心即摆动轴 local(110,18)
             Positioned(
-              left: 4, top: 4,
+              left: 92, top: 0,
               child: Container(
                 width: 36, height: 36,
                 decoration: BoxDecoration(
@@ -561,9 +563,9 @@ class _ToneArm extends StatelessWidget {
             ),
             // 主臂杆：从轴心竖直向下（未播放态），银色金属渐变+中线高光
             Positioned(
-              left: 19, top: 22,
+              left: 107, top: 18,
               child: Container(
-                width: 6, height: 56,
+                width: 6, height: 120,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(3),
                   gradient: const LinearGradient(
@@ -583,13 +585,13 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // 针头（杆末端）：斜切头罩，QQ 式小方头
+            // 针头（杆末端）：斜切头罩，针头中心 = local(110,138) = 全局针尖
             Positioned(
-              left: 13, top: 78,
+              left: 99, top: 127,
               child: Container(
-                width: 18, height: 18,
+                width: 22, height: 22,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(5),
                   gradient: const LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
