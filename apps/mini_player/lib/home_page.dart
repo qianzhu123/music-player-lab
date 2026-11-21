@@ -12,6 +12,7 @@ import 'main.dart' show ThemeChanger;
 import 'pinned_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
+import 'progress_hub.dart' show ProgressHub, fmtDlBytes;
 import 'search_download.dart';
 import 'subsonic.dart';
 import 'toast.dart';
@@ -272,6 +273,27 @@ class _LibraryPageState extends State<LibraryPage> {
   final ScrollController _scroll = ScrollController();
   final TextEditingController _filterCtrl = TextEditingController(); // 搜索框（X 清空用）
 
+  // ---- 下载中的任务（v2.9.41）：不在首页顶部挂横幅了，直接在曲库里
+  // 以「完成后长相」的歌曲行占位展示，右侧显示下载进度，点击提示下载中 ----
+  List<Map<String, dynamic>> dlJobs = [];
+
+  /// 下载占位行解析出的歌曲形（key 前缀 dl: 与真曲库永不冲突）。
+  static Song? _dlJobToSong(Map<String, dynamic> job) {
+    final name = (job['name'] as String?) ?? '';
+    final sep = name.lastIndexOf(' - ');
+    if (sep <= 0) return null;
+    final title = name.substring(0, sep).trim();
+    final artist = name.substring(sep + 3).trim();
+    if (title.isEmpty || artist.isEmpty) return null;
+    return Song(
+      id: 'dl:${job['key']}',
+      title: title,
+      artist: artist,
+      album: '下载中',
+      streamUrl: '',
+    );
+  }
+
   /// 重读置顶集合（徽标 + 排序都依赖；播放详情页置顶后回列表需刷新）。
   Future<void> _refreshPinned() async {
     final ids = await PinnedStore.all();
@@ -290,6 +312,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    ProgressHub.instance.removeListener(_onDlJobsChanged);
     _scroll.dispose();
     _filterCtrl.dispose();
     super.dispose();
@@ -312,6 +335,22 @@ class _LibraryPageState extends State<LibraryPage> {
     _scroll.addListener(_updateOffscreen);
     // 从离线变为已连接（点了连接按钮）后自动重载列表，拿到服务端顺序
     _wasConnected = widget.connected;
+    // 下载任务轮询（ProgressHub 每 3s 打 45332 /status）：变化即重拼占位行
+    ProgressHub.instance.addListener(_onDlJobsChanged);
+    _onDlJobsChanged();
+  }
+
+  void _onDlJobsChanged() {
+    if (!mounted) return;
+    final jobs = ProgressHub.instance.dlJobs;
+    if (jobs.length == dlJobs.length &&
+        List.generate(jobs.length, (i) => '${jobs[i]['key']}:${jobs[i]['dl']}')
+            .join() ==
+            List.generate(dlJobs.length, (i) => '${dlJobs[i]['key']}:${dlJobs[i]['dl']}')
+                .join()) {
+      return;
+    }
+    setState(() => dlJobs = List.of(jobs));
   }
 
   bool _wasConnected = true;
@@ -426,6 +465,8 @@ class _LibraryPageState extends State<LibraryPage> {
 
   void _reorder(int oldI, int newI) {
     final list = (songs ?? []).toList();
+    // 下载占位行没有拖动手柄不会触发到这里；保险起见碰到 dl: 行直接忽略
+    if (oldI < list.length && list[oldI].id.startsWith('dl:')) return;
     // ReorderableListView adjusts newI when dragging down; normalize:
     if (newI > oldI) newI -= 1;
     final song = list.removeAt(oldI);
@@ -481,32 +522,43 @@ class _LibraryPageState extends State<LibraryPage> {
       if (mounted) showAppToast(context, '删除失败：无法连接下载服务，请联网后重试');
       return;
     }
-    // showAppToast 内部先 clearSnackBars，不会队列堆积
+    // v2.9.41：深色胶囊 toast（带撤销按钮，5s 内可点）
     showAppToast(
       context,
       '已删除「${song.title}」，可在「我的-回收站」恢复',
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () async {
-          try {
-            await http.post(Uri.parse('$_serverBase/song_trash/restore'),
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({'id': song.id}));
-          } catch (_) {}
-          if (mounted) _load();
-        },
-      ),
+      actionLabel: '撤销',
+      onAction: () async {
+        try {
+          await http.post(Uri.parse('$_serverBase/song_trash/restore'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'id': song.id}));
+        } catch (_) {}
+        if (mounted) _load();
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final list = (songs ?? [])
+    // 下载中的歌拼成占位行排在最上面（v2.9.41：按下载完成后的样子展示，
+    // 右侧是下载进度，点击提示下载中；下载完成 Navidrome 扫库后自然变真行）
+    final dlSongs = dlJobs
+        .map(_dlJobToSong)
+        .whereType<Song>()
         .where((s) =>
             filter.isEmpty ||
             s.title.toLowerCase().contains(filter.toLowerCase()) ||
             s.artist.toLowerCase().contains(filter.toLowerCase()))
         .toList();
+    final list = [
+      ...dlSongs,
+      ...(songs ?? [])
+          .where((s) =>
+              filter.isEmpty ||
+              s.title.toLowerCase().contains(filter.toLowerCase()) ||
+              s.artist.toLowerCase().contains(filter.toLowerCase()))
+          .toList(),
+    ];
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
@@ -514,7 +566,7 @@ class _LibraryPageState extends State<LibraryPage> {
       },
       child: Scaffold(
       appBar: AppBar(
-        title: Text('本地曲库${songs != null ? ' · ${songs!.length} 首' : ''}',
+        title: Text('本地曲库${songs != null ? ' · ${(songs!.length + dlSongs.length)} 首' : ''}',
             style: const TextStyle(fontSize: 17)),
         actions: [
           IconButton(
@@ -568,6 +620,11 @@ class _LibraryPageState extends State<LibraryPage> {
                     onRefresh: _load,
                     child: ReorderableListView.builder(
                     itemCount: list.length,
+                    // 下载占位行不可拖（buildDefaultDragHandles=false：拖动手柄
+                    // 由 SongTile trailing 自带 ReorderableDragStartListener 提供，
+                    // 占位行没给手柄，天然拖不动；长按拖拽也用 proxyDecorator 路径
+                    // 但 _reorder 里 dl: 行找不到对应歌曲时 no-op 保护）
+                    buildDefaultDragHandles: false,
                     onReorder: _reorder,
                     scrollController: _scroll, // 绑定滚动监听（缺失导致回跳判定失灵）
                     physics: const AlwaysScrollableScrollPhysics(),
@@ -584,6 +641,70 @@ class _LibraryPageState extends State<LibraryPage> {
                       final song = list[i];
                       _rowKeys[song.id] ??= GlobalKey();
                       final isFlashing = _flashingId == song.id;
+                      // ---- 下载占位行（v2.9.41）：不可滑删、不可拖、点按提示下载中；
+                      // 右侧显示下载进度（有总长=进度环+百分比，没有=转圈）----
+                      if (song.id.startsWith('dl:')) {
+                        final jobKey = song.id.substring(3);
+                        final job = dlJobs
+                            .where((j) => '${j['key']}' == jobKey)
+                            .firstOrNull;
+                        final dl = (job?['dl'] as int?) ?? 0;
+                        final total = job?['total'] as int?;
+                        final pct =
+                            (total != null && total > 0) ? (dl / total) : null;
+                        final trailing = SizedBox(
+                          width: 64,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: pct != null
+                                    ? Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          CircularProgressIndicator(
+                                            value: pct,
+                                            strokeWidth: 2.4,
+                                            backgroundColor:
+                                                Colors.grey.withValues(alpha: 0.25),
+                                          ),
+                                          Text('${(pct * 100).round()}',
+                                              style: const TextStyle(
+                                                  fontSize: 8,
+                                                  fontWeight: FontWeight.bold)),
+                                        ],
+                                      )
+                                    : const CircularProgressIndicator(
+                                        strokeWidth: 2.4),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                pct != null
+                                    ? '${fmtDlBytes(dl)}'
+                                    : '准备中',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.grey.shade500),
+                              ),
+                            ],
+                          ),
+                        );
+                        return Container(
+                          key: ValueKey('dlrow-$jobKey'),
+                          height: 76,
+                          child: SongTile(
+                            song: song,
+                            client: widget.client,
+                            subtitleOverride: '下载中 ${pct != null ? '${(pct * 100).toStringAsFixed(0)}%' : ''}',
+                            trailing: trailing,
+                            onTap: () {
+                              showAppToast(context, '「${song.title}」正在下载，完成后自动入库');
+                            },
+                          ),
+                        );
+                      }
                       // 闪烁 = 静态紫色边框（出现/消失由 _jumpToPlaying 的
                       // setState 控制，不换组件树，避免 Dismissible 复用错位白屏）
                       // 行高锁死 76：_updateOffscreen/_jumpToPlaying 的数值
@@ -713,6 +834,9 @@ class SongTile extends StatelessWidget {
   /// 云歌单（v2.9.12）：外链封面 URL（song.coverId 为空时用它）；
   /// 副标题右侧追加的徽标（已在本地/VIP）。
   final String? coverUrlOverride;
+
+  /// 覆盖默认副标题（v2.9.41 下载占位行用「下载中 42%」）。
+  final String? subtitleOverride;
   final List<Widget> badges;
 
   const SongTile(
@@ -723,6 +847,7 @@ class SongTile extends StatelessWidget {
       this.onLongPress,
       this.trailing,
       this.coverUrlOverride,
+      this.subtitleOverride,
       this.badges = const []});
 
   @override
@@ -757,7 +882,7 @@ class SongTile extends StatelessWidget {
       subtitle: Row(children: [
         Flexible(
           child: Text(
-            '${song.artist} · ${_fmtDur(song.duration)}',
+            subtitleOverride ?? '${song.artist} · ${_fmtDur(song.duration)}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: Colors.grey.shade500, fontSize: 12),

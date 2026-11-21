@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 /// 全局进度中心（v2.9.26）：下载（45332 /status）+ 缓存（cache_page 上报）
-/// 统一在一个单例里，RootPage 顶部挂 [ProgressBanner]，任意页面都能看到进度。
+/// 统一在一个单例里轮询。v2.9.41 起顶部横幅退役，下载任务由本地曲库页
+/// 读 [dlJobs] 直接以歌曲行的形式展示（右侧下载状态，点击提示下载中）。
 class ProgressHub extends ChangeNotifier {
   ProgressHub._();
   static final ProgressHub instance = ProgressHub._();
@@ -15,6 +16,10 @@ class ProgressHub extends ChangeNotifier {
   int? dlTotal; // 字节（null=服务端没给总长，转圈）
   String dlTitle = '';
   bool dlActive = false;
+
+  /// 全部下载中任务（v2.9.41）：本地曲库拼占位行用。
+  /// 每项 {key, name, dl, total?}；name = "标题 - 歌手"。
+  List<Map<String, dynamic>> dlJobs = [];
 
   // ---- 缓存任务（cache_page 上报）----
   int cacheDone = 0;
@@ -40,6 +45,7 @@ class ProgressHub extends ChangeNotifier {
     _base = null;
     if (dlActive) {
       dlActive = false;
+      dlJobs = [];
       notifyListeners();
     }
   }
@@ -53,29 +59,45 @@ class ProgressHub extends ChangeNotifier {
           .timeout(const Duration(seconds: 4));
       final j = json.decode(r.body) as Map<String, dynamic>;
       final list = (j['jobs'] as List? ?? []);
-      // 取第一个 downloading 的任务展示（串行下载，同时只有一个）
+      // v2.9.41：全部 downloading 任务都留着（曲库页拼占位行），
+      // dlTitle/dlDone/dlTotal 仍取第一个（兼容旧展示路径）
+      final downloading = list
+          .where((item) => '${item['state']}' == 'downloading')
+          .map((item) => {
+                'key': '${item['key'] ?? ''}',
+                'name': '${item['name'] ?? item['key'] ?? ''}',
+                'dl': (item['dl'] as num?)?.toInt() ?? 0,
+                if (item['total'] != null) 'total': (item['total'] as num).toInt(),
+              })
+          .toList();
       String title = '';
       int done = 0;
       int? total;
       var active = false;
-      for (final item in list) {
-        if ('${item['state']}' == 'downloading') {
-          active = true;
-          title = '${item['name'] ?? item['key'] ?? ''}';
-          done = (item['dl'] as num?)?.toInt() ?? 0;
-          total = (item['total'] as num?)?.toInt();
-          break;
-        }
+      if (downloading.isNotEmpty) {
+        active = true;
+        title = downloading.first['name'] as String;
+        done = downloading.first['dl'] as int;
+        total = downloading.first['total'] as int?;
       }
-      if (active != dlActive || done != dlDone || total != dlTotal || title != dlTitle) {
+      final jobsChanged = _jobsSig(downloading) != _jobsSig(dlJobs);
+      if (active != dlActive ||
+          done != dlDone ||
+          total != dlTotal ||
+          title != dlTitle ||
+          jobsChanged) {
         dlActive = active;
         dlDone = done;
         dlTotal = total;
         dlTitle = title;
+        dlJobs = downloading;
         notifyListeners();
       }
     } catch (_) {}
   }
+
+  static String _jobsSig(List<Map<String, dynamic>> jobs) =>
+      jobs.map((j) => '${j['key']}:${j['dl']}:${j['total']}').join('|');
 
   /// cache_page 批量/单个缓存时上报；结束后调 endCache()。
   void setCache({required int done, required int total, required String title}) {
@@ -99,59 +121,5 @@ String _fmtBytes(int b) {
   return '${b}B';
 }
 
-/// 顶部全局进度横幅：下载中/缓存中任一活动就显示，都空闲自动消失。
-class ProgressBanner extends StatelessWidget {
-  const ProgressBanner({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: ProgressHub.instance,
-      builder: (context, _) {
-        final h = ProgressHub.instance;
-        if (!h.dlActive && !h.cacheActive) return const SizedBox.shrink();
-        final String text;
-        final double? value;
-        if (h.dlActive) {
-          text = '下载中 · ${h.dlTitle}${h.dlTotal != null ? ' ${_fmtBytes(h.dlDone)}/${_fmtBytes(h.dlTotal!)}' : ''}';
-          value = (h.dlTotal != null && h.dlTotal! > 0) ? h.dlDone / h.dlTotal! : null;
-        } else {
-          text = '缓存中 ${h.cacheDone}/${h.cacheTotal} · ${h.cacheTitle}';
-          value = h.cacheTotal > 0 ? h.cacheDone / h.cacheTotal : null;
-        }
-        return Material(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
-                  child: Row(
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(text,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ),
-                LinearProgressIndicator(value: value, minHeight: 2),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
+/// 下载中字节数展示（曲库占位行副标题用）。
+String fmtDlBytes(int b) => _fmtBytes(b);
