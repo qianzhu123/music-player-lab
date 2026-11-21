@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'gen/version.g.dart' show kGenVersionCode, kGenVersionName;
 import 'toast.dart';
 
 /// Self-hosted update check.
@@ -24,12 +25,12 @@ class UpdateInfo {
   UpdateInfo(this.versionCode, this.versionName, this.apkUrl, this.notes);
 }
 
-/// Baked-in versionCode. Keep in sync with pubspec.yaml `version: X.Y.Z+N`.
-/// (package_info_plus hung/threw in release builds, so we avoid it here.)
-const int kAppVersionCode = 60;
-
-/// Baked-in versionName. Keep in sync with pubspec.yaml `version: X.Y.Z+N`.
-const String kAppVersionName = '2.9.38';
+/// Baked-in versionCode/versionName — GENERATED at build time from
+/// pubspec.yaml `version: X.Y.Z+N` by lib/gen/version.g.dart (build runner
+/// pre-script; see tool/gen_version.dart). Never edit by hand: this was the
+/// v2.9.39 "app shows 2.9.38 while system says 2.9.39" root cause.
+const int kAppVersionCode = kGenVersionCode;
+const String kAppVersionName = kGenVersionName;
 
 /// Returns [UpdateInfo] when the server hosts a newer version, else null.
 /// updateUrlBase is derived from the Navidrome server address: same host,
