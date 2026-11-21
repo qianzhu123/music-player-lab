@@ -1,4 +1,3 @@
-import 'dart:async' show StreamSubscription;
 import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
@@ -40,8 +39,6 @@ class PlayerFull extends StatefulWidget {
 
 class _PlayerFullState extends State<PlayerFull>
     with SingleTickerProviderStateMixin {
-  // 点封面切换：大封面 ↔ 歌词滚动
-  bool _showLyrics = false;
   // 点封面/迷你歌词进歌词页（v2.9.37：之前只 setState 不推 PageView，
   // 页面纹丝不动 = 用户「点歌词跳不过去」的根因）
   final PageController _pageCtrl = PageController();
@@ -105,8 +102,6 @@ class _PlayerFullState extends State<PlayerFull>
                     // 点封面也进歌词（ LyricsView 手动滚动即走，天然支持回滑）
                     child: PageView(
                       controller: _pageCtrl,
-                      onPageChanged: (i) =>
-                          setState(() => _showLyrics = i == 1),
                       children: [
                         GestureDetector(
                           onTap: _gotoLyrics,
@@ -124,31 +119,31 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                   const SizedBox(height: 20),
-                  // v2.9.43：信息区移回唱片下方左对齐（v2.9.42 放页面顶部是
-                  // 对用户反馈的误读，用户实际要的是"不许在顶部"）
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item?.title ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 6),
-                        Text(item?.artist ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: Colors.grey.shade400, fontSize: 14)),
-                        const SizedBox(height: 10),
-                        _MiniLyrics(
-                          client: handler.client,
-                          handler: handler,
-                          onTap: _gotoLyrics,
-                        ),
-                      ],
+                  // v2.9.44：信息区在唱片下方**左对齐**。
+                  // v2.9.43 看起来居中的根因：外层 Column 未约束宽度，信息块
+                  // 被当作窄块整体居中（块内左对齐 = 视觉居中）。修复 = 给
+                  // SizedBox(width: double.infinity) 强制通栏。
+                  // 一行歌词（当前句）删除（用户 11-22 点单：不再展示）。
+                  SizedBox(
+                    width: double.infinity,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(item?.title ?? '',
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 6),
+                          Text(item?.artist ?? '',
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: Colors.grey.shade400, fontSize: 14)),
+                        ],
+                      ),
                     ),
                   ),
                   const Spacer(),
@@ -296,13 +291,20 @@ class _BlurredBackground extends StatelessWidget {
       builder: (context, snap) {
         final f = snap.data;
         if (f == null || !f.existsSync()) return Container(color: Colors.black);
-        return ImageFiltered(
-          imageFilter: ImageFilter.blur(
-              sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
-          child: Image.file(f,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (_, __, ___) => Container(color: Colors.black)),
+        // v2.9.44 性能修复：卡拉OK延迟的根因之一是全屏 ImageFiltered 模糊
+        // 每帧重栅格化。RepaintBoundary 把背景锁成独立图层（歌词/唱片刷新
+        // 不再连累它重绘）；cacheWidth 降采样到屏宽（原图 4000px 直接模糊
+        // 是纯浪费）。
+        return RepaintBoundary(
+          child: ImageFiltered(
+            imageFilter: ImageFilter.blur(
+                sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
+            child: Image.file(f,
+                fit: BoxFit.cover,
+                cacheWidth: 1080,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => Container(color: Colors.black)),
+          ),
         );
       },
     );
@@ -344,8 +346,10 @@ class _VinylCover extends StatelessWidget {
               clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
-              // ---- 盘面（旋转层）----
-              RotationTransition(
+              // ---- 盘面（旋转层，v2.9.44 加 RepaintBoundary：20s/圈连续
+              // 旋转 previously 连累全页（含模糊背景）每帧重绘 = 卡顿元凶）----
+              RepaintBoundary(
+                child: RotationTransition(
                 turns: spin,
                 child: Container(
                   width: 270,
@@ -392,6 +396,7 @@ class _VinylCover extends StatelessWidget {
                   ),
                 ),
               ),
+              ),
               // ---- 唱针臂（不随盘转）：QQ 式大长臂——底座立在盘右上角外，
               // 未播放臂垂直悬空（针尖距盘心 152，不碰盘），播放摆 22° 落外缘带
               Positioned(
@@ -404,95 +409,6 @@ class _VinylCover extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-/// QQ 式信息区的当前句歌词（v2.9.41 重做）：单行左对齐，白色半透
-/// （不再加粗抢歌名风头，参照 QQ 音乐盘下小字）。无歌词时整块隐藏。
-/// 数据流独立：mediaItem.value 取当前曲 → lyrics 拉行表，positionStream
-/// 二分当前行（与 LyricsView 同算法，轻量复制）。点击进歌词页。
-class _MiniLyrics extends StatefulWidget {
-  final Subsonic? client;
-  final AudioHandler handler;
-  final VoidCallback onTap;
-  const _MiniLyrics(
-      {required this.client, required this.handler, required this.onTap});
-
-  @override
-  State<_MiniLyrics> createState() => _MiniLyricsState();
-}
-
-class _MiniLyricsState extends State<_MiniLyrics> {
-  List<({int startMs, String text})>? lines; // null = 加载中/无
-  String? _loadedFor;
-  StreamSubscription<Duration>? _posSub;
-  StreamSubscription<asvc.MediaItem?>? _mediaSub;
-  int _curLine = -1;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadFor(widget.handler.mediaItem.value);
-    _mediaSub = widget.handler.mediaItem.listen(_loadFor);
-    _posSub = widget.handler.player.positionStream.listen(_onPosition);
-  }
-
-  @override
-  void dispose() {
-    _posSub?.cancel();
-    _mediaSub?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _loadFor(asvc.MediaItem? item) async {
-    final id = item?.id;
-    if (id == null || id == _loadedFor) return;
-    _loadedFor = id;
-    List<({int startMs, String text})> result = [];
-    try {
-      if (widget.client != null) result = await widget.client!.lyrics(id);
-    } catch (_) {}
-    if (!mounted || _loadedFor != id) return;
-    setState(() {
-      lines = result;
-      _curLine = -1;
-    });
-    _onPosition(widget.handler.player.position);
-  }
-
-  void _onPosition(Duration pos) {
-    final ls = lines;
-    if (ls == null || ls.isEmpty || !mounted) return;
-    final ms = pos.inMilliseconds;
-    int lo = 0, hi = ls.length - 1, found = -1;
-    while (lo <= hi) {
-      final mid = (lo + hi) >> 1;
-      if (ls[mid].startMs <= ms) {
-        found = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    if (found != _curLine) setState(() => _curLine = found);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ls = lines;
-    if (ls == null || ls.isEmpty) return const SizedBox.shrink();
-    final cur = (_curLine >= 0 && _curLine < ls.length) ? ls[_curLine].text : '';
-    if (cur.isEmpty) return const SizedBox.shrink();
-    return GestureDetector(
-      onTap: widget.onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Text(cur,
-          maxLines: 1, overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.left,
-          style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.75),
-              fontSize: 14)),
     );
   }
 }
