@@ -99,6 +99,33 @@ class _PlayerFullState extends State<PlayerFull>
                     backgroundColor: Colors.transparent,
                     leading: BackButton(color: Colors.white),
                   ),
+                  // v2.9.42：QQ 式信息区**在页面上部**（参照 QQ 全屏图 #9：
+                  // 返回键下方就是左对齐大标题），不是压在唱片下方
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 4, 28, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item?.title ?? '',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 6),
+                        Text(item?.artist ?? '',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: Colors.grey.shade400, fontSize: 14)),
+                        const SizedBox(height: 10),
+                        _MiniLyrics(
+                          client: handler.client,
+                          handler: handler,
+                          onTap: _gotoLyrics,
+                        ),
+                      ],
+                    ),
+                  ),
                   Expanded(
                     flex: 5,
                     // v2.9.34：封面 ↔ 歌词左右滑动切换（PageView），
@@ -124,33 +151,6 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                   const SizedBox(height: 20),
-                  // v2.9.41：QQ 式左对齐信息区——大号粗体歌名、下方歌手、
-                  // 再下方当前句歌词（原居中两行 + 盘下双行迷你歌词合并到这里）
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item?.title ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold)),
-                        const SizedBox(height: 6),
-                        Text(item?.artist ?? '',
-                            maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                color: Colors.grey.shade400, fontSize: 14)),
-                        const SizedBox(height: 10),
-                        _MiniLyrics(
-                          client: handler.client,
-                          handler: handler,
-                          onTap: _gotoLyrics,
-                        ),
-                      ],
-                    ),
-                  ),
                   const Spacer(),
                   const _SeekRow(),
                   // v2.9.34 单行操作：模式 ‹‹ 播放 ›› 队列 设置（六键一行）
@@ -334,17 +334,16 @@ class _VinylCover extends StatelessWidget {
         } else {
           if (spin.isAnimating) spin.stop();
         }
-        // 布局：右上角唱针臂（不转）叠在盘面（转）上，整体 320 宽；
-        // 盘下方两行迷你歌词（当前句 + 下一句，点击进歌词页）
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 320,
-              height: 320,
-              child: Stack(
-            alignment: Alignment.center,
-            children: [
+        // 布局（v2.9.42）：唱片居中 + 唱针臂右上角（不转）。
+        // 信息区（歌名/歌手/当前句）已上移到页面顶部 QQ 位；盘下不再放歌词。
+        return Center(
+          child: SizedBox(
+            width: 320,
+            height: 320,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
               // ---- 盘面（旋转层）----
               RotationTransition(
                 turns: spin,
@@ -393,25 +392,16 @@ class _VinylCover extends StatelessWidget {
                   ),
                 ),
               ),
-              // ---- 唱针臂（不随盘转）：底座立在盘右上角外，臂长加到 QQ 音乐
-              // 比例（针头落点在盘面外缘带上）；v2.9.41 第四次重做 ----
+              // ---- 唱针臂（不随盘转）：QQ 式——底座立在盘右上角外，
+              // 未播放臂垂直悬空（针尖距盘心 141，不碰盘），播放摆落压外缘
               Positioned(
-                left: 262,
-                top: -6,
+                left: 256,
+                top: -4,
                 child: _ToneArm(playing: playing),
               ),
             ],
             ),
           ),
-            // ---- 两行迷你歌词（v2.9.35）：当前句（高亮）+ 下一句（灰），
-            // 点击整块进歌词页。复用 LyricsView 的数据加载逻辑（独立轻量
-            // 拉取，避免 LyricsView 必须切页才挂载的初始化耦合）----
-            _MiniLyrics(
-              client: playerHandlerRef!.client,
-              handler: playerHandlerRef!,
-              onTap: onToggleLyrics,
-            ),
-          ],
         );
       },
     );
@@ -507,16 +497,16 @@ class _MiniLyricsState extends State<_MiniLyrics> {
   }
 }
 
-/// 唱针臂（v2.9.41 第四次重做，对齐 QQ 音乐比例与质感）：
-/// 银色金属质感（高光渐变）长臂 + 肘部弯折 + 平衡锤 + 针头。
-/// 底座立在盘右上角外，未播放臂垂直下垂完全不碰盘；播放时绕底座
-/// 轴心顺时针摆 ~25°，针头搭上盘面外缘带。AnimatedRotation 700ms 缓动。
+/// 唱针臂（v2.9.42 定稿，几何经脚本验算——前四版全栽在没验证落点）：
+/// QQ 式银色金属直臂：底座轴心盘外右上角，**未播放臂垂直悬空
+/// （针尖距盘心 141 > 135 绝不碰盘）**；播放时绕轴心顺时针摆 22°，
+/// 针尖落到距盘心 124 = 盘面外缘带，且 > 90 不进中心图像。
 ///
-/// 几何（叠在 320×320 Stack，盘 270 → 盘心 (160,160) 半径 135）：
-/// 容器 110×230 放在 left:262, top:-6 → 底座轴心容器内 (18,18) =
-/// 全局 (280,12)，距盘心 √(120²+148²)=190 > 135 盘外右上角。
-/// 臂从轴心竖直垂下长 190，末端针头 (280,208)：距盘心
-/// √(120²+48²)=129 ∈ (90,135) 盘面外缘带（播放摆 25° 后更靠内）。
+/// 几何验算（叠在 320×320 Stack，盘心 (160,160) 半径 135，中心图 90）：
+/// 容器 100×150 @ left:256, top:-4 → 轴心 (22,22) = 全局 (278,18)，
+/// 距盘心 184.6 ✓ 盘外。轴心到针尖长 65（杆 56 + 头心 9），
+/// 针尖全局 (278,83)：未播放距盘心 140.9 ✓ 悬空；摆 22° 后针尖
+/// (253.7,78.3) 距盘心 124.3 ∈ (92,133) ✓ 外缘带，不进中心图像。
 class _ToneArm extends StatelessWidget {
   final bool playing;
   const _ToneArm({required this.playing});
@@ -524,19 +514,19 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      turns: (playing ? 25 : 0) / 360,
+      turns: (playing ? 22 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      alignment: const Alignment(-1 + 2 * 18 / 110, -1 + 2 * 18 / 230),
+      alignment: const Alignment(-1 + 2 * 22 / 100, -1 + 2 * 22 / 150),
       child: SizedBox(
-        width: 110,
-        height: 230,
+        width: 100,
+        height: 150,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 底座（轴心）：立柱 + 顶帽，QQ 式小机器座
+            // 底座（轴心）：QQ 式小圆座，轴心即摆动轴 (22,22)
             Positioned(
-              left: 0, top: 0,
+              left: 4, top: 4,
               child: Container(
                 width: 36, height: 36,
                 decoration: BoxDecoration(
@@ -569,33 +559,13 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // 平衡锤（底座后侧短伸出的配重块，金属柱）
-            Positioned(
-              left: 2, top: 30,
-              child: Container(
-                width: 10, height: 34,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(5),
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0xFFE8E8E8), Color(0xFF8A8A8A)],
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Colors.black26,
-                        blurRadius: 4, offset: Offset(1, 2)),
-                  ],
-                ),
-              ),
-            ),
             // 主臂杆：从轴心竖直向下（未播放态），银色金属渐变+中线高光
             Positioned(
-              left: 15, top: 18,
+              left: 19, top: 22,
               child: Container(
-                width: 7, height: 192,
+                width: 6, height: 56,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(3.5),
+                  borderRadius: BorderRadius.circular(3),
                   gradient: const LinearGradient(
                     begin: Alignment.centerLeft,
                     end: Alignment.centerRight,
@@ -613,30 +583,13 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // 肘部弯折节点（臂中段稍下的小圆节点，金属感）
-            Positioned(
-              left: 12.5, top: 118,
-              child: Container(
-                width: 12, height: 12,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const RadialGradient(
-                    center: Alignment(-0.3, -0.4),
-                    colors: [Color(0xFFF5F5F5), Color(0xFF8B8B8B)],
-                  ),
-                  boxShadow: const [
-                    BoxShadow(color: Colors.black26, blurRadius: 3),
-                  ],
-                ),
-              ),
-            ),
             // 针头（杆末端）：斜切头罩，QQ 式小方头
             Positioned(
-              left: 8, top: 200,
+              left: 13, top: 78,
               child: Container(
-                width: 22, height: 22,
+                width: 18, height: 18,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(5),
+                  borderRadius: BorderRadius.circular(4),
                   gradient: const LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
@@ -651,7 +604,7 @@ class _ToneArm extends StatelessWidget {
                 ),
                 child: Center(
                   child: Container(
-                    width: 6, height: 6,
+                    width: 5, height: 5,
                     decoration: const BoxDecoration(
                       shape: BoxShape.circle,
                       color: Color(0xFF2E2E2E),
