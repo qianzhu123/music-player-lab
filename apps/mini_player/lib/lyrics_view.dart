@@ -13,14 +13,13 @@ class LyricLine {
   const LyricLine(this.startMs, this.text);
 }
 
-/// 播放页歌词（v2.9.39 按用户反馈细化）：
-/// - 全部歌词**居中偏左**，当前行逐字卡拉OK染色（行级时间戳按字符
-///   线性插值出字级进度，唱到哪个字亮到哪个字）；
-/// - **正常播放态没有任何时间徽标**（v2.9.38 每行都挂被否掉）：
-///   只有卡拉OK高亮，干净；
-/// - **滑动浏览时**：滚动停稳后，把停在「正常播放位置」（视口约 40%
-///   高度）的那一行**加粗**，且仅该行右侧显示起始时间，点击跳转该句
-///   （参照 QQ 音乐：只有停住的中间行有时间胶囊）；
+/// 播放页歌词（v2.9.41 对齐 QQ 音乐，参照用户截图 10-13 分析）：
+/// - **绿色卡拉OK永远跟真实播放位置**（与滑动选中完全独立）：当前行
+///   单字平滑填充（ShaderMask 宽度渐扫，字内也平滑，非整字跳变）；
+/// - **正常播放态没有任何时间徽标**（截图 #10）；
+/// - **滑动浏览时**：点任意行 → 该行动画滚到选中位（视口 ~40%）并显示
+///   右侧时间胶囊；选中的行加粗（可与播放行同一行共存，截图 #12）；
+///   点选中的行或时间胶囊 → 跳转该句（截图 #11/#13 语义）；
 /// - 自动跟滚当前行到视口约 40% 高度；用户手动滚动后 4s 内不抢滚动。
 class LyricsView extends StatefulWidget {
   final Subsonic client;
@@ -139,6 +138,20 @@ class _LyricsViewState extends State<LyricsView> {
     setState(() => _idleLine = i);
   }
 
+  /// 点任意行（v2.9.41 用户点单）：把该行动画滚到选中位（视口 40%），
+  /// 停稳后它就是选中行（加粗+时间胶囊）。不 seek。
+  void _bringToCenter(int i) {
+    final ls = lines;
+    if (ls == null || i < 0 || i >= ls.length || !_scroll.hasClients) return;
+    _settleTimer?.cancel();
+    _userScrollUntil = DateTime.now().add(const Duration(seconds: 4));
+    final target = (i * _lineH - _scroll.position.viewportDimension * 0.4)
+        .clamp(0.0, _scroll.position.maxScrollExtent);
+    _scroll.animateTo(target,
+        duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
+    setState(() => _idleLine = i);
+  }
+
   /// 跳到第 i 句：seek 到该行起始时间，并给一点自动滚动豁免前的余量。
   Future<void> _jumpTo(int i) async {
     final ls = lines;
@@ -202,18 +215,21 @@ class _LyricsViewState extends State<LyricsView> {
           itemCount: ls.length,
           itemBuilder: (context, i) {
             final active = i == _curLine;
-            final idle = i == _idleLine; // 滑动停稳标记行：加粗+时间
+            final idle = i == _idleLine; // 选中行（滑动停稳/点中）：加粗+时间
+            // 点击语义（v2.9.41）：选中的行再点 = 跳转该句；未选中的行点 =
+            // 把它带到选中位（动画滚到中间+出现时间胶囊），不 seek
             return SizedBox(
               height: _lineH,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: idle ? () => _jumpTo(i) : null,
+                onTap: idle ? () => _jumpTo(i) : () => _bringToCenter(i),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
                       child: active
-                          // 当前行：逐字卡拉OK染色（前段白亮、后段暗）
+                          // 当前行：单字平滑卡拉OK填充（绿色渐扫，截图 #10-13
+                          // 的语义：永远跟真实播放位置，与选中态独立叠加）
                           ? _KaraokeText(
                               text: ls[i].text,
                               frac: _karaokeFrac,
@@ -237,8 +253,7 @@ class _LyricsViewState extends State<LyricsView> {
                               ),
                             ),
                     ),
-                    // 仅滑动停稳的那行右侧显示时间（正常播放态无任何徽标，
-                    // v2.9.39 用户点单：「未滑动状态没有任何标记」）
+                    // 仅选中的行右侧显示时间（正常播放态无任何徽标，截图 #10）
                     if (idle) ...[
                       const SizedBox(width: 8),
                       _TimeChip(
@@ -255,9 +270,11 @@ class _LyricsViewState extends State<LyricsView> {
   }
 }
 
-/// 逐字卡拉OK文本（v2.9.38）：把 [text] 按字符切开，前 [frac] 比例的
-/// 字画 [done] 色，其余画 [todo] 色。行级时间戳没有字级精度，这里按
-/// 字符数线性插值（中文歌词逐字均匀推进，观感接近 QQ 音乐）。
+/// 逐字卡拉OK文本（v2.9.41 平滑填充版）：整行画成 [todo] 底色文字，
+/// 上面叠一层 ShaderMask——按 [frac] 把前缀宽度内的字"扫"成 [done] 色。
+/// 渐变带有个 ~1 字宽的过渡区，所以单个字内部也是平滑填充（QQ 音乐式），
+/// 而不是 v2.9.38 的整字跳变。行级时间戳没有字级精度，frac 按字符数
+/// 线性插值（中文歌词逐字均匀推进）。
 class _KaraokeText extends StatelessWidget {
   final String text;
   final double frac;
@@ -276,26 +293,54 @@ class _KaraokeText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final chars = text.characters.toList();
-    final nDone = (frac * chars.length).round().clamp(0, chars.length);
-    return Text.rich(
-      TextSpan(
-        children: [
-          for (var i = 0; i < chars.length; i++)
-            TextSpan(
-              text: chars[i],
-              style: TextStyle(
-                fontSize: fontSize,
-                fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-                color: i < nDone ? done : todo,
+    final baseStyle = TextStyle(
+      fontSize: fontSize,
+      fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+      color: todo,
+    );
+    final doneStyle = baseStyle.copyWith(color: done);
+    return LayoutBuilder(builder: (context, constraints) {
+      // 量出文本实际宽度（填充进度按文本宽度算，与行居中无关）
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: baseStyle),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout(maxWidth: constraints.maxWidth);
+      final totalW = tp.size.width;
+      tp.dispose();
+      final fillW = (totalW * frac.clamp(0.0, 1.0)).clamp(0.0, totalW);
+      const feather = 14.0; // 过渡带宽度（px）：单字内部也平滑渐变
+      return Center(
+        child: SizedBox(
+          width: totalW,
+          child: Stack(children: [
+            // 底层：整行未唱色
+            Text(text, maxLines: 1, style: baseStyle),
+            // 上层：已唱色文本，用 ShaderMask 把 fillW 之外裁掉
+            //（过渡带内 alpha 渐变 = 字内平滑填充；blendMode.dstIn =
+            // 上层只保留遮罩不透明部分）
+            Positioned.fill(
+              child: ShaderMask(
+                shaderCallback: (bounds) => LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: const [
+                    Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0x00000000)
+                  ],
+                  stops: [
+                    0.0,
+                    (fillW / bounds.width).clamp(0.0, 1.0),
+                    ((fillW + feather) / bounds.width).clamp(0.0, 1.0),
+                  ],
+                ).createShader(bounds),
+                blendMode: BlendMode.dstIn,
+                child: Text(text, maxLines: 1, style: doneStyle),
               ),
             ),
-        ],
-      ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      textAlign: TextAlign.center,
-    );
+          ]),
+        ),
+      );
+    });
   }
 }
 

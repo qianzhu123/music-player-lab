@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
 import 'background_store.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
-import 'progress_hub.dart';
+import 'progress_hub.dart' show ProgressHub;
 import 'home_page.dart';
 import 'mine_page.dart';
 import 'subsonic.dart';
@@ -17,6 +18,11 @@ import 'updater.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // v2.9.41：锁定竖屏（用户点单禁用屏幕旋转）——全 App 只允许竖向
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ]);
   final player = AudioPlayer();
   final handler = await AudioHandler.init(player);
   setHandlerRef(handler);
@@ -403,34 +409,24 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     } else {
       ProgressHub.instance.stopPolling();
     }
-    // 背景层已上移 MaterialApp.builder（v2.9.28）：这里只负责普通内容
+    // 背景层已上移 MaterialApp.builder（v2.9.28）：这里只负责普通内容。
+    // v2.9.41：顶部下载横幅退役——下载中的歌直接以歌曲行形式出现在本地曲库。
     return Scaffold(
-      body: Column(
+      body: IndexedStack(
+        index: tab,
         children: [
-          // 全局进度横幅（v2.9.26）：下载/缓存进行中显示在屏幕最上方，两个 tab 都可见
-          const ProgressBanner(),
-          // IndexedStack 保活两个 tab（v2.9.30）：三元重建每次切换都
-          // 全量 rebuild+异步加载（转圈闪烁=用户说的「切换不流畅」）；
-          // 保活后只在首次进入加载，切回来即显。
-          Expanded(
-            child: IndexedStack(
-              index: tab,
-              children: [
-                HomePage(
-                  client: client!,
-                  handler: widget.handler,
-                  connected: connected,
-                  connecting: connecting,
-                  onConnect: _connect,
-                  onDisconnect: _disconnect,
-                ),
-                MinePage(
-                  client: client!,
-                  handler: widget.handler,
-                  onOpenBackgroundSettings: _reloadBg,
-                ),
-              ],
-            ),
+          HomePage(
+            client: client!,
+            handler: widget.handler,
+            connected: connected,
+            connecting: connecting,
+            onConnect: _connect,
+            onDisconnect: _disconnect,
+          ),
+          MinePage(
+            client: client!,
+            handler: widget.handler,
+            onOpenBackgroundSettings: _reloadBg,
           ),
         ],
       ),
