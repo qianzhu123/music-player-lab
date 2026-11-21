@@ -384,6 +384,82 @@ def jay_search(keyword: str, limit: int = 10) -> list[dict]:
     return out
 
 
+_cover_url_cache: dict[str, str] = {}
+_jay_album_pics: dict[str, str] | None = None
+
+
+def _jay_album_map() -> dict[str, str]:
+    """Normalized official-album name -> cover URL, from Jay's netease
+    artist page (id 6452). One HTTP call, cached process-wide. Official
+    names use half-width digits (11月的萧邦) while the catalog uses
+    full-width (十一月的萧邦) — normalization maps both onto the digit."""
+    global _jay_album_pics
+    if _jay_album_pics is not None:
+        return _jay_album_pics
+    m: dict[str, str] = {}
+    try:
+        req = urllib.request.Request(
+            "https://music.163.com/api/artist/albums/6452?limit=60&offset=0",
+            headers={"User-Agent": _UA, "Referer": "https://music.163.com/"})
+        d = json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+        def _n(s: str) -> str:
+            s = (s or "").lower()
+            s = re.sub(r"[^\w一-鿿]", "", s)
+            # full-width digits -> half-width (十X handled below by alias)
+            tbl = str.maketrans("０１２３４５６７８９", "0123456789")
+            return s.translate(tbl)
+
+        for a in d.get("hotAlbums", []):
+            pic = a.get("picUrl") or ""
+            if not pic:
+                continue
+            m[_n(a.get("name") or "")] = pic
+        # Catalog/filename spelling variants of 十一月的萧邦 (full-width 十,
+        # 萧/肖) all normalize differently from the official 11月的萧邦 —
+        # alias them explicitly (the containment fallback would also catch
+        # these, but the exact hit avoids false containment matches)
+        if "11月的萧邦" in m:
+            for variant in ("十一月的萧邦", "十一月的肖邦", "11月的肖邦"):
+                m[variant] = m["11月的萧邦"]
+    except Exception as e:
+        print(f"[jay] album map fetch failed: {e}")
+    _jay_album_pics = m
+    return m
+
+
+def _album_cover_url(title: str, album: str = "") -> str:
+    """Album cover image URL for embedding into the mp3 (v2.9.40).
+
+    The catalog has no cover art. Match the album against Jay's official
+    netease album list (see _jay_album_map). Songs without an album
+    (per-song singles) get no cover — the tagger just skips it. Cached
+    by title|album; empty on failure (tags still get written)."""
+    key = f"{title}|{album}"
+    if key in _cover_url_cache:
+        return _cover_url_cache[key]
+    url = ""
+    if album:
+        m = _jay_album_map()
+
+        def _n(s: str) -> str:
+            s = (s or "").lower()
+            s = re.sub(r"[^\w一-鿿]", "", s)
+            return s.translate(str.maketrans("０１２３４５６７８９",
+                                             "0123456789"))
+
+        url = m.get(_n(album)) or ""
+        if not url:
+            # loose containment: catalog album name inside an official name
+            na = _n(album)
+            for k, v in m.items():
+                if na and (na in k or k in na):
+                    url = v
+                    break
+    _cover_url_cache[key] = url
+    return url
+
+
 _cover_backfill_cache: dict[str, str] = {}
 
 
@@ -696,7 +772,8 @@ def jay_download_album_track(pick: dict, out_dir: Path, on_progress=None) -> Pat
     if zip_path is None:
         return None
     meta = {"title": title, "artist": "周杰伦",
-            "album": entry.get("album", "")}
+            "album": entry.get("album", ""),
+            "cover": _album_cover_url(title, entry.get("album", ""))}
     dest2 = _extract_track(zip_path, dirname, title, out_dir, meta)
     if dest2:
         _save_lrc(dest2, title)
@@ -724,7 +801,8 @@ def jay_download_single(pick: dict, out_dir: Path, on_progress=None) -> Path | N
     if not ok:
         print(f"[jay] convert failed: {err}")
         return None
-    meta = {"title": title, "artist": "周杰伦", "album": pick.get("album", "")}
+    meta = {"title": title, "artist": "周杰伦", "album": pick.get("album", ""),
+            "cover": _album_cover_url(title, pick.get("album", ""))}
     try:
         write_tags(dest, meta)
     except Exception as e:
