@@ -1,3 +1,6 @@
+import 'dart:io' show File;
+import 'cover_store.dart';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
@@ -52,18 +55,26 @@ class QueueSheet extends StatelessWidget {
                           final isCur = s.id == curId;
                           return ListTile(
                             dense: true,
+                            // v2.9.46：封面本地优先（离线可见）
                             leading: ClipRRect(
                               borderRadius: BorderRadius.circular(4),
                               child: (s.coverId != null && handler.client != null)
-                                  ? CachedNetworkImage(
-                                      imageUrl: handler.client!
-                                          .coverUrl(s.coverId!, size: 80),
-                                      width: 36,
-                                      height: 36,
-                                      fit: BoxFit.cover,
-                                      errorWidget: (_, __, ___) => const Icon(
-                                          Icons.music_note, size: 24),
-                                    )
+                                  ? FutureBuilder<File?>(
+                                      future: CoverStore.fileOf(s.coverId!, 120),
+                                      initialData: null,
+                                      builder: (context, snap) => snap.data != null
+                                          ? Image.file(snap.data!,
+                                              width: 36, height: 36,
+                                              fit: BoxFit.cover)
+                                          : CachedNetworkImage(
+                                              imageUrl: handler.client!
+                                                  .coverUrl(s.coverId!, size: 80),
+                                              width: 36, height: 36,
+                                              fit: BoxFit.cover,
+                                              errorWidget: (_, __, ___) =>
+                                                  const Icon(Icons.music_note,
+                                                      size: 24),
+                                            ))
                                   : const Icon(Icons.music_note, size: 24),
                             ),
                             title: Text(s.title,

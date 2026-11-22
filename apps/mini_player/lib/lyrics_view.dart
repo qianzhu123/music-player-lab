@@ -24,7 +24,10 @@ class LyricLine {
 ///   不等停稳，v2.9.45 按用户点单）；点选中行/胶囊 = 跳转；点其他行 = 带到选中位。
 ///   v2.9.43 bug 修复：自动跟滚不再误触发"停稳选中"逻辑（正常播放凭空出现
 ///   加粗+胶囊的根因）。
-/// - 自动跟滚当前行到视口约 40% 高度；用户手动滚动后 4s 内不抢滚动。
+/// - **双锚点（v2.9.46 QQ 式）**：自动跟滚把当前行放在**离顶部两行**处；
+///   用户拖动浏览时加粗行仍在视口中间（40%）。
+/// - 暂停/未播放进入歌词页也定位到当前句（v2.9.46 修复：之前 positionStream
+///   暂停时不发事件，进来永远停在列表开头）。
 class LyricsView extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
@@ -94,6 +97,22 @@ class _LyricsViewState extends State<LyricsView> {
       result = [];
     }
     if (mounted && _loadedFor == id) setState(() => lines = result);
+    // v2.9.46：歌词加载完立即按当前位置定位一次（暂停态 positionStream
+    // 不发事件，之前进来永远从头展示）。等一帧让 ListView 完成布局
+    // （hasClients），否则首次 jumpTo 静默失败。
+    if (mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onPosition(widget.handler.player.position);
+      });
+    }
+  }
+
+  /// 自动跟滚目标 offset：当前行落在**离顶部两行**（QQ 式，v2.9.46 点单）。
+  /// ListView 上下 padding 各 120：offset=0 时首行顶在 120px 处，
+  /// 行 i 的顶 = i*52 - 120（offset 系），要对齐到视口顶下 2 行。
+  double _followOffset(int i) {
+    final raw = i * _lineH - 2 * _lineH;
+    return raw.clamp(0.0, _scroll.position.maxScrollExtent);
   }
 
   /// 二分查找当前时间所在行（最后一个 start <= pos 的行）。
@@ -114,15 +133,13 @@ class _LyricsViewState extends State<LyricsView> {
     }
     if (found != _curLine) {
       setState(() => _curLine = found);
-      // 自动滚动：当前行滚到视口约 40% 高度处；用户刚滑动过则不打扰
+      // 自动滚动：当前行滚到**离顶部两行**（QQ 式 v2.9.46）；用户刚滑动过
+      // 则不打扰
       if (found >= 0 &&
           DateTime.now().isAfter(_userScrollUntil) &&
           _scroll.hasClients) {
-        final target = (found * _lineH - _scroll.position.viewportDimension * 0.4)
-            .clamp(0.0, _scroll.position.maxScrollExtent);
-        _scroll.jumpTo(target); // v2.9.44：跟滚改 jumpTo（无动画），
-        // 不经过 animateTo → 不与用户手势互相打架，也彻底避开 addListener
-        // 误触发停稳检测的老坑
+        _scroll.jumpTo(_followOffset(found)); // jumpTo 无动画，不经 animateTo
+        // → 不与用户手势互相打架，也彻底避开 addListener 误触发停稳检测的老坑
       }
     } else {
       // 同一行内推进：卡拉OK字级进度必须持续刷新。
@@ -146,7 +163,8 @@ class _LyricsViewState extends State<LyricsView> {
       }
       _browsing = true;
     }
-    final offset = _scroll.offset + _scroll.position.viewportDimension * 0.4 - 120;
+    final offset =
+        _scroll.offset + _scroll.position.viewportDimension * 0.4 - 120;
     final i = (offset / _lineH).floor().clamp(0, ls.length - 1);
     if (i != _idleLine) {
       setState(() => _idleLine = i);
@@ -173,8 +191,11 @@ class _LyricsViewState extends State<LyricsView> {
     final target = (i * _lineH - _scroll.position.viewportDimension * 0.4)
         .clamp(0.0, _scroll.position.maxScrollExtent);
     setState(() => _idleLine = i); // 立即标亮+挂时间（不等动画）
-    _scroll.animateTo(target,
-        duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
+    _scroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   /// 跳到第 i 句：seek 到该行起始时间并退出浏览态（回到正常播放高亮）。
@@ -215,53 +236,65 @@ class _LyricsViewState extends State<LyricsView> {
     }
     if (ls.isEmpty) {
       return const Center(
-          child: Text('暂无歌词',
-              style: TextStyle(color: Colors.grey, fontSize: 14)));
+        child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
+      );
     }
-    final handler = widget.handler;
-    final item = handler.mediaItem.value;
+    final item = widget.handler.mediaItem.value;
+    // v2.9.46：顶部歌名+歌手保留（用户确认：删的是播放页下方的重复信息区）
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // v2.9.44：顶部信息区——歌名 + 歌手固定在歌词上方（QQ 式，用户点单）
         Padding(
           padding: const EdgeInsets.fromLTRB(28, 8, 28, 4),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(item?.title ?? '',
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold)),
+              Text(
+                item?.title ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text(item?.artist ?? '',
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: Colors.grey.shade400, fontSize: 13)),
+              Text(
+                item?.artist ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
+              ),
             ],
           ),
         ),
         Expanded(
           child: GestureDetector(
             // 用户手动滚动后 4 秒内不自动跟滚
-            onPanDown: (_) =>
-                _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
+            onPanDown: (_) => _userScrollUntil = DateTime.now().add(
+              const Duration(seconds: 4),
+            ),
             child: ShaderMask(
               // 上下淡出，视觉聚焦当前行
               shaderCallback: (bounds) => const LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Colors.transparent, Colors.white, Colors.white, Colors.transparent
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
                 ],
                 stops: [0.0, 0.12, 0.85, 1.0],
               ).createShader(bounds),
               blendMode: BlendMode.dstIn,
               child: ListView.builder(
                 controller: _scroll,
-                padding: const EdgeInsets.symmetric(vertical: 120, horizontal: 40),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 120,
+                  horizontal: 40,
+                ),
                 itemExtent: _lineH,
                 itemCount: ls.length,
                 itemBuilder: (context, i) {
@@ -301,8 +334,9 @@ class _LyricsViewState extends State<LyricsView> {
                                       fontWeight: idle
                                           ? FontWeight.bold
                                           : FontWeight.normal,
-                                      color: Colors.white
-                                          .withOpacity(idle ? 0.9 : 0.35),
+                                      color: Colors.white.withOpacity(
+                                        idle ? 0.9 : 0.35,
+                                      ),
                                     ),
                                   ),
                           ),
@@ -310,7 +344,9 @@ class _LyricsViewState extends State<LyricsView> {
                           if (idle) ...[
                             const SizedBox(width: 8),
                             _TimeChip(
-                                startMs: ls[i].startMs, onTap: () => _jumpTo(i)),
+                              startMs: ls[i].startMs,
+                              onTap: () => _jumpTo(i),
+                            ),
                           ],
                         ],
                       ),
@@ -331,6 +367,10 @@ class _LyricsViewState extends State<LyricsView> {
 /// 渐变带有个 ~1 字宽的过渡区，所以单个字内部也是平滑填充（QQ 音乐式），
 /// 而不是 v2.9.38 的整字跳变。行级时间戳没有字级精度，frac 按字符数
 /// 线性插值（中文歌词逐字均匀推进）。
+///
+/// v2.9.46 修复「最后一个词没了」：长行曾用 SizedBox(width=总宽) 硬排——
+/// 文本超出可用宽度时既不省略也不缩放，尾部直接画出界外=看不见。
+/// 现按 QQ 式处理：放不下就整体缩小字号（FittedBox），绝不丢字。
 class _KaraokeText extends StatelessWidget {
   final String text;
   final double frac;
@@ -355,51 +395,68 @@ class _KaraokeText extends StatelessWidget {
       color: todo,
     );
     final doneStyle = baseStyle.copyWith(color: done);
-    return LayoutBuilder(builder: (context, constraints) {
-      // 量出文本实际宽度（填充进度按文本宽度算，与行居中无关）
-      final tp = TextPainter(
-        text: TextSpan(text: text, style: baseStyle),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout(maxWidth: constraints.maxWidth);
-      final totalW = tp.size.width;
-      tp.dispose();
-      final fillW = (totalW * frac.clamp(0.0, 1.0)).clamp(0.0, totalW);
-      const feather = 14.0; // 过渡带宽度（px）：单字内部也平滑渐变
-      // v2.9.45：左对齐（Align centerLeft）。之前是 Center → 当前播放行
-      // 独自居中，与列表其他行错位（用户点单）。
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: SizedBox(
-          width: totalW,
-          child: Stack(children: [
-            // 底层：整行未唱色
-            Text(text, maxLines: 1, style: baseStyle),
-            // 上层：已唱色文本，用 ShaderMask 把 fillW 之外裁掉
-            //（过渡带内 alpha 渐变 = 字内平滑填充；blendMode.dstIn =
-            // 上层只保留遮罩不透明部分）
-            Positioned.fill(
-              child: ShaderMask(
-                shaderCallback: (bounds) => LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: const [
-                    Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0x00000000)
-                  ],
-                  stops: [
-                    0.0,
-                    (fillW / bounds.width).clamp(0.0, 1.0),
-                    ((fillW + feather) / bounds.width).clamp(0.0, 1.0),
-                  ],
-                ).createShader(bounds),
-                blendMode: BlendMode.dstIn,
-                child: Text(text, maxLines: 1, style: doneStyle),
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 先无上限量自然宽度：放得下就原字号左对齐；放不下整体缩小（QQ 式）
+        final tp = TextPainter(
+          text: TextSpan(text: text, style: baseStyle),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+        final naturalW = tp.size.width;
+        tp.dispose();
+        final availW = constraints.maxWidth;
+        final scale = naturalW > availW ? availW / naturalW : 1.0;
+        final displayW = naturalW * scale;
+        // 填充宽度按缩放后的显示宽度算（ShaderMask 在缩放后的坐标系上）
+        final fillW = (displayW * frac.clamp(0.0, 1.0)).clamp(0.0, displayW);
+        const feather = 14.0; // 过渡带宽度（px）：单字内部也平滑渐变
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: displayW,
+            height: fontSize * 1.4,
+            child: Stack(
+              children: [
+                // 底层：整行未唱色（FittedBox：长行整体缩小，绝不裁字）
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(text, maxLines: 1, style: baseStyle),
+                ),
+                // 上层：已唱色文本，用 ShaderMask 把 fillW 之外裁掉
+                //（过渡带内 alpha 渐变 = 字内平滑填充；blendMode.dstIn =
+                // 上层只保留遮罩不透明部分）
+                Positioned.fill(
+                  child: ShaderMask(
+                    shaderCallback: (bounds) => LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: const [
+                        Color(0xFFFFFFFF),
+                        Color(0xFFFFFFFF),
+                        Color(0x00000000),
+                      ],
+                      stops: [
+                        0.0,
+                        (fillW / bounds.width).clamp(0.0, 1.0),
+                        ((fillW + feather) / bounds.width).clamp(0.0, 1.0),
+                      ],
+                    ).createShader(bounds),
+                    blendMode: BlendMode.dstIn,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(text, maxLines: 1, style: doneStyle),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ]),
-        ),
-      );
-    });
+          ),
+        );
+      },
+    );
   }
 }
 
@@ -423,11 +480,10 @@ class _TimeChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           color: Colors.white.withOpacity(0.12),
         ),
-        child: Text(label,
-            style: TextStyle(
-              fontSize: 11,
-              color: Colors.white.withOpacity(0.85),
-            )),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 11, color: Colors.white.withOpacity(0.85)),
+        ),
       ),
     );
   }

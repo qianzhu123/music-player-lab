@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
+import 'cover_store.dart';
 import 'background_store.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
@@ -325,6 +326,12 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         // 顺带做统计合并（静默，失败不影响）
         final u = Uri.parse(c.server);
         PlayStats.syncFromServer('${u.scheme}://${u.host}:45332');
+        // v2.9.46：冷启动自动回连成功后同样补封面预取（静默）
+        // ignore: discarded_futures
+        c.allSongs().then((songs) {
+          // ignore: discarded_futures
+          CoverStore.prefetchAll(songs, c).catchError((_) {});
+        }, onError: (_) {});
       }
     }
   }
@@ -346,6 +353,17 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       setState(() => c.online = true);
       await Subsonic.setWasConnected(true); // 下次启动静默自动回连
       _checkUpdateIfDue(c.server);
+      // v2.9.46：连接成功后后台预取全库封面进本地（离线封面完整可见，
+      // 用户点单「本地曲库的都应该离线可播/可见」）。失败静默。
+      // ignore: discarded_futures
+      c.allSongs().then((songs) {
+        // ignore: discarded_futures
+        CoverStore.prefetchAll(songs, c).then((n) {
+          if (n > 0 && mounted) {
+            // 静默补一次全局封面缓存刷新（列表 rebuild 即可见）
+          }
+        }, onError: (_) {});
+      }, onError: (_) {});
       // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
       // （fire-and-forget：失败静默，本地数据不受影响）
       final u = Uri.parse(c.server);
