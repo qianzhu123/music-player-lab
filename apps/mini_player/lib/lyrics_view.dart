@@ -115,6 +115,27 @@ class _LyricsViewState extends State<LyricsView> {
     return raw.clamp(0.0, _scroll.position.maxScrollExtent);
   }
 
+  // v2.9.47：自动跟滚平滑动画进行中（屏蔽 _onScroll 的浏览态误触发）
+  bool _animatingFollow = false;
+
+  /// 自动跟滚平滑滚动（350ms easeOut）。若上一次动画还在跑，直接
+  /// 跳目标（连续快速换行时不堆积动画）。用户手势一来立即让位
+  ///（_onScroll 里检测到真实拖动会打断）。
+  void _animateFollow(double target) {
+    if (_animatingFollow) {
+      _scroll.jumpTo(target);
+      return;
+    }
+    _animatingFollow = true;
+    _scroll
+        .animateTo(
+      target,
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutCubic,
+    )
+        .whenComplete(() => _animatingFollow = false);
+  }
+
   /// 二分查找当前时间所在行（最后一个 start <= pos 的行）。
   void _onPosition(Duration pos) {
     _lastPos = pos;
@@ -134,12 +155,13 @@ class _LyricsViewState extends State<LyricsView> {
     if (found != _curLine) {
       setState(() => _curLine = found);
       // 自动滚动：当前行滚到**离顶部两行**（QQ 式 v2.9.46）；用户刚滑动过
-      // 则不打扰
+      // 则不打扰。v2.9.47：改 350ms 平滑动画（用户点单「切换突变不自然」）；
+      // 动画期间 _animatingFollow=true，让 _onScroll 屏蔽（不会误触发
+      // 浏览选中态）。
       if (found >= 0 &&
           DateTime.now().isAfter(_userScrollUntil) &&
           _scroll.hasClients) {
-        _scroll.jumpTo(_followOffset(found)); // jumpTo 无动画，不经 animateTo
-        // → 不与用户手势互相打架，也彻底避开 addListener 误触发停稳检测的老坑
+        _animateFollow(_followOffset(found));
       }
     } else {
       // 同一行内推进：卡拉OK字级进度必须持续刷新。
@@ -156,11 +178,19 @@ class _LyricsViewState extends State<LyricsView> {
     if (!mounted || !_scroll.hasClients) return;
     final ls = lines;
     if (ls == null || ls.isEmpty) return;
+    // v2.9.47：自动跟滚的平滑动画本身引发的滚动——不算用户浏览。
+    // （userScrollDirection 在 animateTo 期间是 idle，但保险起见双闸。）
+    if (_animatingFollow &&
+        _scroll.position.userScrollDirection == ScrollDirection.idle) {
+      return;
+    }
     if (!_browsing) {
-      // 非用户手势引发的滚动（自动跟滚 jumpTo）：忽略
+      // 非用户手势引发的滚动（自动跟滚）：忽略
       if (_scroll.position.userScrollDirection == ScrollDirection.idle) {
         return;
       }
+      // 真实用户手势：打断跟滚动画
+      _animatingFollow = false;
       _browsing = true;
     }
     final offset =
@@ -239,125 +269,91 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    final item = widget.handler.mediaItem.value;
-    // v2.9.46：顶部歌名+歌手保留（用户确认：删的是播放页下方的重复信息区）
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(28, 8, 28, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                item?.title ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                item?.artist ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: GestureDetector(
-            // 用户手动滚动后 4 秒内不自动跟滚
-            onPanDown: (_) => _userScrollUntil = DateTime.now().add(
-              const Duration(seconds: 4),
-            ),
-            child: ShaderMask(
-              // 上下淡出，视觉聚焦当前行
-              shaderCallback: (bounds) => const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.transparent,
-                  Colors.white,
-                  Colors.white,
-                  Colors.transparent,
-                ],
-                stops: [0.0, 0.12, 0.85, 1.0],
-              ).createShader(bounds),
-              blendMode: BlendMode.dstIn,
-              child: ListView.builder(
-                controller: _scroll,
-                padding: const EdgeInsets.symmetric(
-                  vertical: 120,
-                  horizontal: 40,
-                ),
-                itemExtent: _lineH,
-                itemCount: ls.length,
-                itemBuilder: (context, i) {
-                  final active = i == _curLine;
-                  // 选中行：用户拖动中实时跟随/点中的那行（加粗+时间，拖动中
-                  // 就全显示，v2.9.45 点单）
-                  final idle = i == _idleLine;
-                  // 点击语义：选中的行再点 = 跳转该句；未选中的行点 =
-                  // 把它带到选中位（动画滚到中间+出现时间胶囊），不 seek
-                  return SizedBox(
-                    height: _lineH,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: idle ? () => _jumpTo(i) : () => _bringToCenter(i),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Expanded(
-                            child: active
-                                // 当前行：单字平滑卡拉OK填充（永远跟真实播放
-                                // 位置，与选中态独立叠加；任何状态下持续刷新）
-                                ? _KaraokeText(
-                                    text: ls[i].text,
-                                    frac: _karaokeFrac,
-                                    done: Colors.white,
-                                    todo: Colors.white.withOpacity(0.35),
-                                    fontSize: 18,
-                                    bold: true,
-                                  )
-                                : Text(
-                                    ls[i].text,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.left,
-                                    style: TextStyle(
-                                      fontSize: idle ? 17 : 15,
-                                      fontWeight: idle
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: Colors.white.withOpacity(
-                                        idle ? 0.9 : 0.35,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                          // 仅选中的行右侧显示时间（正常播放态无任何徽标）
-                          if (idle) ...[
-                            const SizedBox(width: 8),
-                            _TimeChip(
-                              startMs: ls[i].startMs,
-                              onTap: () => _jumpTo(i),
+    // v2.9.47：歌词页顶部歌名+歌手删除（用户澄清点单：删歌词页的，
+    // 播放页的歌名歌手保留）。
+    return GestureDetector(
+      // 用户手动滚动后 4 秒内不自动跟滚
+      onPanDown: (_) =>
+          _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
+      child: ShaderMask(
+        // 上下淡出，视觉聚焦当前行
+        shaderCallback: (bounds) => const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.transparent,
+            Colors.white,
+            Colors.white,
+            Colors.transparent,
+          ],
+          stops: [0.0, 0.12, 0.85, 1.0],
+        ).createShader(bounds),
+        blendMode: BlendMode.dstIn,
+        child: ListView.builder(
+          controller: _scroll,
+          // v2.9.47：底部 padding 加大到 420——之前 120 时最后一行
+          // 滚不到视口中间（40% 锚点），差两行；420 让末行也能到中间。
+          padding: const EdgeInsets.fromLTRB(40, 120, 40, 420),
+          itemExtent: _lineH,
+          itemCount: ls.length,
+          itemBuilder: (context, i) {
+            final active = i == _curLine;
+            // 选中行：用户拖动中实时跟随/点中的那行（加粗+时间，拖动中
+            // 就全显示，v2.9.45 点单）
+            final idle = i == _idleLine;
+            // 点击语义：选中的行再点 = 跳转该句；未选中的行点 =
+            // 把它带到选中位（动画滚到中间+出现时间胶囊），不 seek
+            return SizedBox(
+              height: _lineH,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: idle ? () => _jumpTo(i) : () => _bringToCenter(i),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: active
+                          // 当前行：单字平滑卡拉OK填充（永远跟真实播放
+                          // 位置，与选中态独立叠加；任何状态下持续刷新）
+                          ? _KaraokeText(
+                              text: ls[i].text,
+                              frac: _karaokeFrac,
+                              done: Colors.white,
+                              todo: Colors.white.withOpacity(0.35),
+                              fontSize: 18,
+                              bold: true,
+                            )
+                          : Text(
+                              ls[i].text,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.left,
+                              style: TextStyle(
+                                fontSize: idle ? 17 : 15,
+                                fontWeight: idle
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                                color: Colors.white.withOpacity(
+                                  idle ? 0.9 : 0.35,
+                                ),
+                              ),
                             ),
-                          ],
-                        ],
-                      ),
                     ),
-                  );
-                },
+                    // 仅选中的行右侧显示时间（正常播放态无任何徽标）
+                    if (idle) ...[
+                      const SizedBox(width: 8),
+                      _TimeChip(
+                        startMs: ls[i].startMs,
+                        onTap: () => _jumpTo(i),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
-      ],
+      ),
     );
   }
 }

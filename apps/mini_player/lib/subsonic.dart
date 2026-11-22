@@ -258,6 +258,8 @@ class Subsonic {
   /// Navidrome 0.64+ 支持 OpenSubsonic getLyricsBySongId（.lrc 已解析成结构化行）。
   /// v2.9.30 起带 SP 缓存（lyrics_cache_json）：在线拉到即存，离线/失败读缓存，
   /// 歌词看过一次后离线也能看。
+  /// v2.9.47：离线（!online）直接读缓存，不再等 6s 网络超时——
+  /// 用户点单「离线状态下歌词加载过慢」的根因。
   Future<List<({int startMs, String text})>> lyrics(String songId) async {
     final sp = await SharedPreferences.getInstance();
     Future<List<({int startMs, String text})>> readCache() async {
@@ -277,6 +279,8 @@ class Subsonic {
         return [];
       }
     }
+
+    if (!online) return readCache();
 
     List<({int startMs, String text})> fetched = [];
     try {

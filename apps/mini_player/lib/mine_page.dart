@@ -276,11 +276,12 @@ class _MinePageState extends State<MinePage> {
               ListTile(
                 leading: const Icon(Icons.download_for_offline,
                     color: Color(0xFF26A69A)),
-                title: const Text('离线缓存管理'),
-                subtitle: const Text('缓存全部歌曲到手机，离线必播',
+                title: const Text('一键离线下载'),
+                // v2.9.47：按用户点单简化——进页直接开始全量下载（本地曲库
+                // 全部），不再有"缓存"概念的手动批量管理页
+                subtitle: const Text('把本地曲库全部下载到手机，离线直接听',
                     style: TextStyle(fontSize: 12)),
                 onTap: () async {
-                  // 全量曲库：在线拉，离线回退本地缓存列表
                   List<Song> songs;
                   try {
                     songs = await widget.client.allSongs();
@@ -289,8 +290,8 @@ class _MinePageState extends State<MinePage> {
                   }
                   if (!mounted) return;
                   await Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => CachePage(
-                          client: widget.client, songs: songs)));
+                      builder: (_) =>
+                          CachePage(client: widget.client, songs: songs)));
                 },
               ),
               const Divider(),
