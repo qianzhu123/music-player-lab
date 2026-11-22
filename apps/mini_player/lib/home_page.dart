@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cloud_page.dart';
 import 'cover_store.dart';
+import 'delete_queue.dart';
+import 'offline_store.dart';
 import 'confirm_dialog.dart';
 import 'list_store.dart';
 import 'main.dart' show ThemeChanger;
@@ -507,6 +509,11 @@ class _LibraryPageState extends State<LibraryPage> {
     if (i == -1) return;
     setState(() => list.removeAt(i));
     setState(() => songs = list);
+    // v2.9.47：本地离线音频一并删掉（服务器真删后缓存也该消失，
+    // 否则回收站恢复前离线还能播到已删歌）
+    try {
+      await OfflineStore.removeFile(song.id);
+    } catch (_) {}
     var serverOk = false;
     if (widget.client.online) {
       try {
@@ -519,9 +526,12 @@ class _LibraryPageState extends State<LibraryPage> {
       } catch (_) {}
     }
     if (!serverOk) {
-      // 服务端不可达：回滚 UI（离线不允许假删除，那是 v2.9.36 的教训）
-      setState(() => songs = (songs ?? [])..insert(i.clamp(0, (songs ?? []).length), song));
-      if (mounted) showAppToast(context, '删除失败：无法连接下载服务，请联网后重试');
+      // v2.9.47：服务器不可达不再回滚（用户点单「删除不能连接时同步吗」）
+      // ——记进待同步队列，UI 立即生效，下次连上自动补发
+      await DeleteQueue.enqueue(song.id, song.title);
+      if (mounted) {
+        showAppToast(context, '已删除「${song.title}」，联网后自动同步到服务器');
+      }
       return;
     }
     // v2.9.41：深色胶囊 toast（带撤销按钮，5s 内可点）

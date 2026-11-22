@@ -55,6 +55,14 @@ class OfflineStore {
     } catch (_) {}
   }
 
+  /// 删除单曲的本地离线文件（曲库页删除时同步清掉，v2.9.47）。
+  static Future<void> removeFile(String songId) async {
+    try {
+      final f = await _fileOf(songId);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+
   /// 已缓存歌曲 id 集合（由文件名反解，safeName 是无损替换所以可逆）。
   static Future<Set<String>> cachedIds() async {
     final d = await _ensureDir();

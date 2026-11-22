@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
 import 'cover_store.dart';
+import 'delete_queue.dart';
 import 'background_store.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
@@ -326,11 +327,14 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         // 顺带做统计合并（静默，失败不影响）
         final u = Uri.parse(c.server);
         PlayStats.syncFromServer('${u.scheme}://${u.host}:45332');
+        // v2.9.47：冷启动回连成功同样补发离线删除（静默）
+        // ignore: discarded_futures
+        DeleteQueue.flush(serverBase(c.server)).then((_) {}, onError: (_) {});
         // v2.9.46：冷启动自动回连成功后同样补封面预取（静默）
         // ignore: discarded_futures
         c.allSongs().then((songs) {
           // ignore: discarded_futures
-          CoverStore.prefetchAll(songs, c).catchError((_) {});
+          CoverStore.prefetchAll(songs, c).then((_) {}, onError: (_) {});
         }, onError: (_) {});
       }
     }
@@ -353,6 +357,15 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       setState(() => c.online = true);
       await Subsonic.setWasConnected(true); // 下次启动静默自动回连
       _checkUpdateIfDue(c.server);
+      // v2.9.47：补发离线期间暂存的删除（成功即提示，失败留队列）
+      // ignore: discarded_futures
+      DeleteQueue.flush(serverBase(c.server)).then((n) {
+        if (n > 0 && mounted) {
+          showAppToast(context, '已同步 $n 首离线期间的删除');
+          // ignore: discarded_futures
+          c.allSongs().then((_) {}, onError: (_) {}); // 刷新曲库缓存
+        }
+      }, onError: (_) {});
       // v2.9.46：连接成功后后台预取全库封面进本地（离线封面完整可见，
       // 用户点单「本地曲库的都应该离线可播/可见」）。失败静默。
       // ignore: discarded_futures

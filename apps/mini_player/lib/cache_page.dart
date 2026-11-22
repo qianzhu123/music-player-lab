@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'confirm_dialog.dart';
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'progress_hub.dart';
@@ -48,13 +47,18 @@ class _CachePageState extends State<CachePage> {
   bool busyAll = false;
   int done = 0, total = 0;
   String curTitle = '';
+  int offlineBytes = 0; // 离线库当前占用（页顶展示）
 
   String get _base => serverBase(widget.client.server);
 
   @override
   void initState() {
     super.initState();
-    _aggregate();
+    _aggregate().then((_) {
+      // v2.9.47：用户点单「为什么要手动缓存？直接自动实现」——进页聚合完
+      // 自动开始下载全部未缓存（本地曲库优先，云歌单继续留在列表可单独点）。
+      if (mounted && pending.isNotEmpty && !busyAll) _cacheAll();
+    });
   }
 
   /// 聚合：本地曲库（已缓存的跳过）+ 两平台全部歌单曲目（已缓存跳过）。
@@ -136,6 +140,10 @@ class _CachePageState extends State<CachePage> {
     }
 
     if (!mounted) return;
+    try {
+      offlineBytes = await OfflineStore.totalBytes();
+    } catch (_) {}
+    if (!mounted) return;
     setState(() {
       pending = out;
       cachedCount = cachedN;
@@ -198,18 +206,11 @@ class _CachePageState extends State<CachePage> {
     }
   }
 
-  /// 批量缓存全部未缓存（串行，VIP 解不出的计入失败）。
+  /// 批量下载全部未缓存（串行，VIP 解不出的计入失败）。
+  /// v2.9.47：不再弹确认框（页面本身语义就是「一键离线下载」，进了
+  /// 就自动开始；存储占用很小——本地曲库 120 首约 0.8GB）。
   Future<void> _cacheAll() async {
-    if (busyAll || pending.isEmpty) return;
-    final ok = await showConfirmDialog(
-      context,
-      title: '缓存全部未缓存歌曲？',
-      content: '共 ${pending.length} 首未缓存（含网易云/QQ 歌单），'
-          '只缓存到手机，不会加入本地曲库。VIP 解不出音源的会跳过。',
-      icon: Icons.download_for_offline,
-      confirmText: '开始缓存',
-    );
-    if (ok != true || !mounted) return;
+    if (busyAll || pending.isEmpty || !mounted) return;
     setState(() {
       busyAll = true;
       done = 0;
@@ -260,7 +261,7 @@ class _CachePageState extends State<CachePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('离线缓存管理')),
+      appBar: AppBar(title: const Text('一键离线下载')),
       bottomNavigationBar: PlayerBottomBar(
         onOpenPlayer: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
@@ -269,16 +270,17 @@ class _CachePageState extends State<CachePage> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // 汇总 + 缓存全部
+                // 汇总 + 存储占用（v2.9.47：让「全部下载占多少」一目了然）
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
                   child: Row(
                     children: [
-                      Text('未缓存 ${pending.length} 首 · 已缓存 $cachedCount 首',
+                      Text('未下载 ${pending.length} 首 · 已下载 $cachedCount 首'
+                          '${offlineBytes > 0 ? ' · 已占 ${OfflineStore.fmtBytes(offlineBytes)}' : ''}',
                           style:
                               const TextStyle(fontSize: 12, color: Colors.grey)),
                       const Spacer(),
-                      Text('只缓存到手机，不入曲库',
+                      Text('只存到手机，不入曲库',
                           style: TextStyle(
                               fontSize: 11, color: Colors.grey.shade500)),
                     ],
