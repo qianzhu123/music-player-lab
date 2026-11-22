@@ -20,8 +20,8 @@ class LyricLine {
 ///   字内平滑）；任何滚动状态下都持续刷新（v2.9.43 之前在选中态冻结 = 加粗
 ///   半截停住的根因之一）；
 /// - **正常播放态没有任何时间徽标**；
-/// - **用户拖动时**：视口 40% 处那行实时加粗高亮（拖动中就亮，不等停）；
-///   停稳 300ms 后仅该行挂时间胶囊；点选中行/胶囊 = 跳转；点其他行 = 带到选中位。
+/// - **用户拖动时**：视口 40% 处那行实时加粗+挂时间胶囊（拖动中就全显示，
+///   不等停稳，v2.9.45 按用户点单）；点选中行/胶囊 = 跳转；点其他行 = 带到选中位。
 ///   v2.9.43 bug 修复：自动跟滚不再误触发"停稳选中"逻辑（正常播放凭空出现
 ///   加粗+胶囊的根因）。
 /// - 自动跟滚当前行到视口约 40% 高度；用户手动滚动后 4s 内不抢滚动。
@@ -42,14 +42,13 @@ class _LyricsViewState extends State<LyricsView> {
   int _curLine = -1;
   DateTime _userScrollUntil = DateTime.now(); // 手动滚动后暂停自动跟滚动
   Duration _lastPos = Duration.zero; // 卡拉OK进度用（每帧位置）
-  Timer? _settleTimer; // 滚动停稳检测
-  int? _idleLine; // 用户滚动停稳后视口 40% 处那行（仅它加粗+挂时间）
+  // 选中行（视口 40% 处那行）：加粗+挂时间。v2.9.45：拖动中就实时显示
+  // （不等停稳，行号随滚动位置持续跟随）。
+  int? _idleLine;
   // v2.9.44：只有用户真正拖过列表才进入"浏览选中"态。
   // 之前用 addListener 判滚动，自动跟滚的 animateTo 也会触发 → 正常播放
   // 时凭空出现加粗行+时间胶囊（用户点单 bug）。
   bool _browsing = false;
-  // 拖动中的实时高亮行（视口 40% 处）：拖动过程中就亮，不等停稳
-  int? _dragLine;
 
   @override
   void initState() {
@@ -68,7 +67,6 @@ class _LyricsViewState extends State<LyricsView> {
 
   @override
   void dispose() {
-    _settleTimer?.cancel();
     _posSub?.cancel();
     _scroll.dispose();
     super.dispose();
@@ -82,7 +80,6 @@ class _LyricsViewState extends State<LyricsView> {
       _loadedFor = id;
       _curLine = -1;
       _idleLine = null;
-      _dragLine = null;
       _browsing = false;
     });
     _load(id);
@@ -135,9 +132,9 @@ class _LyricsViewState extends State<LyricsView> {
     }
   }
 
-  /// 用户拖动/滚动期间：实时高亮视口 40% 处那行（拖动中就亮，不等停）；
-  /// 停稳 300ms 后把该行定为选中行（挂时间胶囊）。自动跟滚不进这里
-  /// （jumpTo 仍会触发 listener，用 _browsing 屏蔽）。
+  /// 用户拖动/滚动期间：视口 40% 处那行实时加粗+挂时间（拖动中就全显示，
+  /// 不等停稳，v2.9.45 点单）。自动跟滚不进这里（jumpTo 仍会触发 listener，
+  /// 用 userScrollDirection 屏蔽）。
   void _onScroll() {
     if (!mounted || !_scroll.hasClients) return;
     final ls = lines;
@@ -149,40 +146,19 @@ class _LyricsViewState extends State<LyricsView> {
       }
       _browsing = true;
     }
-    _settleTimer?.cancel();
-    // 拖动中实时高亮：视口 40% 处那行（与停稳后的选中行同算法）
     final offset = _scroll.offset + _scroll.position.viewportDimension * 0.4 - 120;
     final i = (offset / _lineH).floor().clamp(0, ls.length - 1);
-    if (i != _dragLine || _idleLine != null) {
-      setState(() {
-        _dragLine = i;
-        _idleLine = null;
-      });
+    if (i != _idleLine) {
+      setState(() => _idleLine = i);
     }
-    _settleTimer = Timer(const Duration(milliseconds: 300), _markIdleLine);
-  }
-
-  /// 滚动停稳：视口 40% 处那行 = 选中行（加粗 + 仅它挂时间徽标）。
-  void _markIdleLine() {
-    if (!mounted || !_scroll.hasClients) return;
-    final ls = lines;
-    if (ls == null || ls.isEmpty) return;
-    final offset = _scroll.offset + _scroll.position.viewportDimension * 0.4 - 120;
-    final i = (offset / _lineH).floor().clamp(0, ls.length - 1);
-    setState(() {
-      _idleLine = i;
-      _dragLine = null;
-    });
   }
 
   /// 退出浏览态（回滑到自动跟滚）：清掉全部选中态。
   void _exitBrowsing() {
-    _settleTimer?.cancel();
-    if (mounted && (_browsing || _idleLine != null || _dragLine != null)) {
+    if (mounted && (_browsing || _idleLine != null)) {
       setState(() {
         _browsing = false;
         _idleLine = null;
-        _dragLine = null;
       });
     }
   }
@@ -192,15 +168,13 @@ class _LyricsViewState extends State<LyricsView> {
   void _bringToCenter(int i) {
     final ls = lines;
     if (ls == null || i < 0 || i >= ls.length || !_scroll.hasClients) return;
-    _settleTimer?.cancel();
     _browsing = true; // 点选进入浏览态（否则停稳检测被屏蔽）
     _userScrollUntil = DateTime.now().add(const Duration(seconds: 4));
     final target = (i * _lineH - _scroll.position.viewportDimension * 0.4)
         .clamp(0.0, _scroll.position.maxScrollExtent);
+    setState(() => _idleLine = i); // 立即标亮+挂时间（不等动画）
     _scroll.animateTo(target,
-        duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic)
-        .whenComplete(_markIdleLine);
-    setState(() => _idleLine = i);
+        duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
   }
 
   /// 跳到第 i 句：seek 到该行起始时间并退出浏览态（回到正常播放高亮）。
@@ -292,10 +266,9 @@ class _LyricsViewState extends State<LyricsView> {
                 itemCount: ls.length,
                 itemBuilder: (context, i) {
                   final active = i == _curLine;
-                  // 选中行：用户滚动停稳/点中的那行（加粗+时间）；
-                  // 拖动中的实时高亮行（仅加粗，不挂胶囊）
+                  // 选中行：用户拖动中实时跟随/点中的那行（加粗+时间，拖动中
+                  // 就全显示，v2.9.45 点单）
                   final idle = i == _idleLine;
-                  final drag = !idle && i == _dragLine;
                   // 点击语义：选中的行再点 = 跳转该句；未选中的行点 =
                   // 把它带到选中位（动画滚到中间+出现时间胶囊），不 seek
                   return SizedBox(
@@ -324,12 +297,12 @@ class _LyricsViewState extends State<LyricsView> {
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.left,
                                     style: TextStyle(
-                                      fontSize: (idle || drag) ? 17 : 15,
-                                      fontWeight: (idle || drag)
+                                      fontSize: idle ? 17 : 15,
+                                      fontWeight: idle
                                           ? FontWeight.bold
                                           : FontWeight.normal,
                                       color: Colors.white
-                                          .withOpacity((idle || drag) ? 0.9 : 0.35),
+                                          .withOpacity(idle ? 0.9 : 0.35),
                                     ),
                                   ),
                           ),
@@ -393,7 +366,10 @@ class _KaraokeText extends StatelessWidget {
       tp.dispose();
       final fillW = (totalW * frac.clamp(0.0, 1.0)).clamp(0.0, totalW);
       const feather = 14.0; // 过渡带宽度（px）：单字内部也平滑渐变
-      return Center(
+      // v2.9.45：左对齐（Align centerLeft）。之前是 Center → 当前播放行
+      // 独自居中，与列表其他行错位（用户点单）。
+      return Align(
+        alignment: Alignment.centerLeft,
         child: SizedBox(
           width: totalW,
           child: Stack(children: [

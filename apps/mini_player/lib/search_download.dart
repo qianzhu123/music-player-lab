@@ -120,6 +120,10 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   List<Map<String, String>> _suggestions = []; // [{text,type}]
   Timer? _suggestDebounce;
   final FocusNode _kwFocus = FocusNode();
+  // v2.9.45：搜索执行后屏蔽联想，直到输入框文本再次被编辑。
+  // 根因：_search() 清了 _suggestions，但输入框仍聚焦，_onKwChanged 的
+  // 350ms 防抖一过联想又回来，浮层挡住刚出的搜索结果（用户点单）。
+  bool _suppressSuggest = false;
 
   @override
   void initState() {
@@ -200,8 +204,13 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     final q = kw.text.trim();
     if (q.isEmpty) {
       _suggestions = [];
+      _suppressSuggest = false; // 清空后重新允许联想
       return;
     }
+    // v2.9.45：搜索刚执行过 → 屏蔽联想直到用户再次编辑文本。
+    // 注意 addListener 在程序化 set（onPick 把 kw.text=...）时也会触发，
+    // 那条路紧接着就 _search()，同样需要闸门，行为一致。
+    if (_suppressSuggest) return;
     _suggestDebounce = Timer(const Duration(milliseconds: 350), () => _fetchSuggestions(q));
   }
 
@@ -291,12 +300,20 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     if (q.isEmpty) return;
     _lastQuery = q;
     _recordHistory(q);
+    // v2.9.45：搜索三连——收键盘、取消聚焦、闸门屏蔽联想。
+    // 只清 _suggestions 不够：输入框仍聚焦，防抖一过联想又回来挡结果。
+    _suppressSuggest = true;
+    _suggestDebounce?.cancel();
     _suggestions = [];
-    if (mounted) setState(() {
-      searching = true;
-      err = null;
-      results = null;
-    });
+    _kwFocus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (mounted) {
+      setState(() {
+        searching = true;
+        err = null;
+        results = null;
+      });
+    }
     try {
       final r = await http
           .get(Uri.parse('$_base/search?kw=${Uri.encodeQueryComponent(q)}'))
@@ -460,6 +477,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                 kw.selection = TextSelection.fromPosition(
                     TextPosition(offset: text.length));
                 _suggestions = [];
+                _suppressSuggest = true; // 联想点入也是"执行搜索"，同样闸门
                 _search();
               },
             )

@@ -1,3 +1,4 @@
+import 'dart:async' show StreamSubscription;
 import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
@@ -119,11 +120,10 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                   const SizedBox(height: 20),
-                  // v2.9.44：信息区在唱片下方**左对齐**。
-                  // v2.9.43 看起来居中的根因：外层 Column 未约束宽度，信息块
-                  // 被当作窄块整体居中（块内左对齐 = 视觉居中）。修复 = 给
-                  // SizedBox(width: double.infinity) 强制通栏。
-                  // 一行歌词（当前句）删除（用户 11-22 点单：不再展示）。
+                  // v2.9.45：信息区在唱片下方**左对齐**（width:infinity 通栏，
+                  // v2.9.43 视觉居中根因 = 外层 Column 把窄块整体居中）。
+                  // 歌手下方恢复一行当前句歌词（v2.9.44 按误读删了，用户要它
+                  // 回来且点击跳歌词页——即 v2.9.42 之前的 _MiniLyrics）。
                   SizedBox(
                     width: double.infinity,
                     child: Padding(
@@ -142,6 +142,12 @@ class _PlayerFullState extends State<PlayerFull>
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                   color: Colors.grey.shade400, fontSize: 14)),
+                          const SizedBox(height: 10),
+                          _MiniLyrics(
+                            client: handler.client,
+                            handler: handler,
+                            onTap: _gotoLyrics,
+                          ),
                         ],
                       ),
                     ),
@@ -409,6 +415,95 @@ class _VinylCover extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 歌手下方的一行当前句歌词（v2.9.45 恢复——v2.9.44 按误读删除，
+/// 用户要它回来：展示当前句，点击进歌词页）。单行左对齐，白色半透。
+/// 数据流独立：mediaItem.value 取当前曲 → lyrics 拉行表，positionStream
+/// 二分当前行（与 LyricsView 同算法，轻量复制）。
+class _MiniLyrics extends StatefulWidget {
+  final Subsonic? client;
+  final AudioHandler handler;
+  final VoidCallback onTap;
+  const _MiniLyrics(
+      {required this.client, required this.handler, required this.onTap});
+
+  @override
+  State<_MiniLyrics> createState() => _MiniLyricsState();
+}
+
+class _MiniLyricsState extends State<_MiniLyrics> {
+  List<({int startMs, String text})>? lines; // null = 加载中/无
+  String? _loadedFor;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<asvc.MediaItem?>? _mediaSub;
+  int _curLine = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFor(widget.handler.mediaItem.value);
+    _mediaSub = widget.handler.mediaItem.listen(_loadFor);
+    _posSub = widget.handler.player.positionStream.listen(_onPosition);
+  }
+
+  @override
+  void dispose() {
+    _posSub?.cancel();
+    _mediaSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadFor(asvc.MediaItem? item) async {
+    final id = item?.id;
+    if (id == null || id == _loadedFor) return;
+    _loadedFor = id;
+    List<({int startMs, String text})> result = [];
+    try {
+      if (widget.client != null) result = await widget.client!.lyrics(id);
+    } catch (_) {}
+    if (!mounted || _loadedFor != id) return;
+    setState(() {
+      lines = result;
+      _curLine = -1;
+    });
+    _onPosition(widget.handler.player.position);
+  }
+
+  void _onPosition(Duration pos) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty || !mounted) return;
+    final ms = pos.inMilliseconds;
+    int lo = 0, hi = ls.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (ls[mid].startMs <= ms) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (found != _curLine) setState(() => _curLine = found);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty) return const SizedBox.shrink();
+    final cur = (_curLine >= 0 && _curLine < ls.length) ? ls[_curLine].text : '';
+    if (cur.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Text(cur,
+          maxLines: 1, overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.left,
+          style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.75),
+              fontSize: 14)),
     );
   }
 }
