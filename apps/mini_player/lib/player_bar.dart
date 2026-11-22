@@ -45,10 +45,13 @@ class _PlayerFullState extends State<PlayerFull>
   final PageController _pageCtrl = PageController();
 
   void _gotoLyrics() {
-    _pageCtrl.animateToPage(1,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOutCubic);
+    _pageCtrl.animateToPage(
+      1,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
   }
+
   // 封面旋转（播放时顺时针，暂停即停）
   late final AnimationController _spin = AnimationController(
     vsync: this,
@@ -107,48 +110,34 @@ class _PlayerFullState extends State<PlayerFull>
                         GestureDetector(
                           onTap: _gotoLyrics,
                           child: _VinylCover(
-                              item: item,
-                              spin: _spin,
-                              onToggleLyrics: _gotoLyrics),
+                            item: item,
+                            spin: _spin,
+                            onToggleLyrics: _gotoLyrics,
+                          ),
                         ),
                         client != null && item?.id != null
                             ? LyricsView(client: client, handler: handler)
                             : const Center(
-                                child: Text('暂无歌词',
-                                    style: TextStyle(color: Colors.grey))),
+                                child: Text(
+                                  '暂无歌词',
+                                  style: TextStyle(color: Colors.grey),
+                                ),
+                              ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 20),
-                  // v2.9.45：信息区在唱片下方**左对齐**（width:infinity 通栏，
-                  // v2.9.43 视觉居中根因 = 外层 Column 把窄块整体居中）。
-                  // 歌手下方恢复一行当前句歌词（v2.9.44 按误读删了，用户要它
-                  // 回来且点击跳歌词页——即 v2.9.42 之前的 _MiniLyrics）。
+                  // v2.9.46：信息区只留一行当前句歌词（歌名/歌手已由歌词页
+                  // 顶部展示，播放页不再重复——用户 11-22 点单确认）。
+                  // width:infinity 通栏保留（外层 Column 会把窄块整体居中）。
                   SizedBox(
                     width: double.infinity,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item?.title ?? '',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 6),
-                          Text(item?.artist ?? '',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  color: Colors.grey.shade400, fontSize: 14)),
-                          const SizedBox(height: 10),
-                          _MiniLyrics(
-                            client: handler.client,
-                            handler: handler,
-                            onTap: _gotoLyrics,
-                          ),
-                        ],
+                      child: _MiniLyrics(
+                        client: handler.client,
+                        handler: handler,
+                        onTap: _gotoLyrics,
                       ),
                     ),
                   ),
@@ -160,16 +149,18 @@ class _PlayerFullState extends State<PlayerFull>
                     children: [
                       const _ModeButton(),
                       IconButton(
-                          iconSize: 38,
-                          color: Colors.white,
-                          onPressed: handler.skipToPrevious,
-                          icon: const Icon(Icons.skip_previous)),
+                        iconSize: 38,
+                        color: Colors.white,
+                        onPressed: handler.skipToPrevious,
+                        icon: const Icon(Icons.skip_previous),
+                      ),
                       const _PlayButton(),
                       IconButton(
-                          iconSize: 38,
-                          color: Colors.white,
-                          onPressed: handler.skipToNext,
-                          icon: const Icon(Icons.skip_next)),
+                        iconSize: 38,
+                        color: Colors.white,
+                        onPressed: handler.skipToNext,
+                        icon: const Icon(Icons.skip_next),
+                      ),
                       // 设置入口：加入歌单/置顶/倍速/模糊度/当前播放队列
                       IconButton(
                         iconSize: 24,
@@ -199,7 +190,8 @@ class _PlayerFullState extends State<PlayerFull>
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (sheetCtx) => SafeArea(
         child: StatefulBuilder(
           builder: (sheetCtx, setSheet) => Padding(
@@ -213,8 +205,12 @@ class _PlayerFullState extends State<PlayerFull>
                   enabled: songId != null && handler.client != null,
                   onTap: () {
                     Navigator.pop(sheetCtx);
-                    showAddToPlaylist(context, handler.client!, handler,
-                        songId!);
+                    showAddToPlaylist(
+                      context,
+                      handler.client!,
+                      handler,
+                      songId!,
+                    );
                   },
                 ),
                 if (songId != null)
@@ -225,8 +221,9 @@ class _PlayerFullState extends State<PlayerFull>
                   trailing: ValueListenableBuilder<double>(
                     valueListenable: handler.speed,
                     builder: (context, v, _) => Text(
-                        '${v == v.roundToDouble() ? v.toStringAsFixed(1) : v}x',
-                        style: const TextStyle(color: Colors.grey)),
+                      '${v == v.roundToDouble() ? v.toStringAsFixed(1) : v}x',
+                      style: const TextStyle(color: Colors.grey),
+                    ),
                   ),
                   onTap: () {
                     Navigator.pop(sheetCtx);
@@ -255,11 +252,16 @@ class _PlayerFullState extends State<PlayerFull>
                           ),
                         ),
                         SizedBox(
-                            width: 28,
-                            child: Text('${_blurSigma.round()}',
-                                textAlign: TextAlign.end,
-                                style: const TextStyle(
-                                    color: Colors.grey, fontSize: 12))),
+                          width: 28,
+                          child: Text(
+                            '${_blurSigma.round()}',
+                            textAlign: TextAlign.end,
+                            style: const TextStyle(
+                              color: Colors.grey,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -304,12 +306,17 @@ class _BlurredBackground extends StatelessWidget {
         return RepaintBoundary(
           child: ImageFiltered(
             imageFilter: ImageFilter.blur(
-                sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
-            child: Image.file(f,
-                fit: BoxFit.cover,
-                cacheWidth: 1080,
-                gaplessPlayback: true,
-                errorBuilder: (_, __, ___) => Container(color: Colors.black)),
+              sigmaX: sigma,
+              sigmaY: sigma,
+              tileMode: TileMode.decal,
+            ),
+            child: Image.file(
+              f,
+              fit: BoxFit.cover,
+              cacheWidth: 1080,
+              gaplessPlayback: true,
+              errorBuilder: (_, __, ___) => Container(color: Colors.black),
+            ),
           ),
         );
       },
@@ -325,7 +332,11 @@ class _VinylCover extends StatelessWidget {
   final asvc.MediaItem? item;
   final AnimationController spin;
   final VoidCallback onToggleLyrics;
-  const _VinylCover({required this.item, required this.spin, required this.onToggleLyrics});
+  const _VinylCover({
+    required this.item,
+    required this.spin,
+    required this.onToggleLyrics,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -352,65 +363,75 @@ class _VinylCover extends StatelessWidget {
               clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
-              // ---- 盘面（旋转层，v2.9.44 加 RepaintBoundary：20s/圈连续
-              // 旋转 previously 连累全页（含模糊背景）每帧重绘 = 卡顿元凶）----
-              RepaintBoundary(
-                child: RotationTransition(
-                turns: spin,
-                child: Container(
-                  width: 270,
-                  height: 270,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    // 黑胶外圈：径向渐变模拟盘面光泽 + 纹理细沟
-                    gradient: RadialGradient(
-                      colors: [
-                        Color(0xFF2A2A2A), Color(0xFF3A3A3A),
-                        Color(0xFF1C1C1C), Color(0xFF303030),
-                      ],
-                      stops: [0.5, 0.58, 0.8, 1.0],
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black45,
-                          blurRadius: 24, spreadRadius: 4),
-                    ],
-                  ),
-                  child: Center(
+                // ---- 盘面（旋转层，v2.9.44 加 RepaintBoundary：20s/圈连续
+                // 旋转 previously 连累全页（含模糊背景）每帧重绘 = 卡顿元凶）----
+                RepaintBoundary(
+                  child: RotationTransition(
+                    turns: spin,
                     child: Container(
-                      width: 180,
-                      height: 180,
-                      // v2.9.41：黑边框删除（用户反馈图像周围黑框丑）——
-                      // 封面直接贴盘面，仅靠明度差自然分层
+                      width: 270,
+                      height: 270,
                       decoration: const BoxDecoration(
                         shape: BoxShape.circle,
-                        color: Color(0xFF262626),
+                        // 黑胶外圈：径向渐变模拟盘面光泽 + 纹理细沟
+                        gradient: RadialGradient(
+                          colors: [
+                            Color(0xFF2A2A2A),
+                            Color(0xFF3A3A3A),
+                            Color(0xFF1C1C1C),
+                            Color(0xFF303030),
+                          ],
+                          stops: [0.5, 0.58, 0.8, 1.0],
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black45,
+                            blurRadius: 24,
+                            spreadRadius: 4,
+                          ),
+                        ],
                       ),
-                      child: ClipOval(
-                        child: uri != null
-                            ? CachedNetworkImage(
-                                imageUrl: uri.toString(),
-                                fit: BoxFit.cover,
-                                errorWidget: (_, __, ___) => const Icon(
+                      child: Center(
+                        child: Container(
+                          width: 180,
+                          height: 180,
+                          // v2.9.41：黑边框删除（用户反馈图像周围黑框丑）——
+                          // 封面直接贴盘面，仅靠明度差自然分层
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF262626),
+                          ),
+                          child: ClipOval(
+                            child: uri != null
+                                ? CachedNetworkImage(
+                                    imageUrl: uri.toString(),
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, __, ___) => const Icon(
+                                      Icons.album,
+                                      size: 60,
+                                      color: Colors.grey,
+                                    ),
+                                  )
+                                : const Icon(
                                     Icons.album,
-                                    size: 60, color: Colors.grey),
-                              )
-                            : const Icon(Icons.album,
-                                size: 60, color: Colors.grey),
+                                    size: 60,
+                                    color: Colors.grey,
+                                  ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              ),
-              // ---- 唱针臂（不随盘转）：QQ 式大长臂——底座立在盘右上角外，
-              // 未播放臂垂直悬空（针尖距盘心 152，不碰盘），播放摆 22° 落外缘带
-              Positioned(
-                left: 198,
-                top: -12,
-                child: _ToneArm(playing: playing),
-              ),
-            ],
+                // ---- 唱针臂（不随盘转）：QQ 式更长臂（杆 263 ≈ 盘半径 1.95×，
+                // 用户 11-22「再长一些」）——播放时针尖压在盘下缘黑边（距盘心 132），
+                // 未播放垂直悬空（距盘心 183.7 不碰盘）。几何验算 tmp/arm_geom_v46.py。
+                Positioned(
+                  left: 185,
+                  top: -12,
+                  child: _ToneArm(playing: playing),
+                ),
+              ],
             ),
           ),
         );
@@ -427,8 +448,11 @@ class _MiniLyrics extends StatefulWidget {
   final Subsonic? client;
   final AudioHandler handler;
   final VoidCallback onTap;
-  const _MiniLyrics(
-      {required this.client, required this.handler, required this.onTap});
+  const _MiniLyrics({
+    required this.client,
+    required this.handler,
+    required this.onTap,
+  });
 
   @override
   State<_MiniLyrics> createState() => _MiniLyricsState();
@@ -493,33 +517,40 @@ class _MiniLyricsState extends State<_MiniLyrics> {
   Widget build(BuildContext context) {
     final ls = lines;
     if (ls == null || ls.isEmpty) return const SizedBox.shrink();
-    final cur = (_curLine >= 0 && _curLine < ls.length) ? ls[_curLine].text : '';
+    final cur = (_curLine >= 0 && _curLine < ls.length)
+        ? ls[_curLine].text
+        : '';
     if (cur.isEmpty) return const SizedBox.shrink();
     return GestureDetector(
       onTap: widget.onTap,
       behavior: HitTestBehavior.opaque,
-      child: Text(cur,
-          maxLines: 1, overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.left,
-          style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.75),
-              fontSize: 14)),
+      child: Text(
+        cur,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.left,
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.75),
+          fontSize: 14,
+        ),
+      ),
     );
   }
 }
 
-/// 唱针臂（v2.9.42 定稿，几何经脚本验算——前四版全栽在没验证落点）：
-/// QQ 式银色金属直臂：底座轴心盘外右上角，**未播放臂垂直悬空
-/// （针尖距盘心 141 > 135 绝不碰盘）**；播放时绕轴心顺时针摆 22°，
-/// 针尖落到距盘心 124 = 盘面外缘带，且 > 90 不进中心图像。
+/// 唱针臂（v2.9.46 再造：加长 + 非纯金属质感，几何经脚本验算）：
+/// QQ 式长臂——底座轴心盘外右上角，**未播放臂垂直悬空（针尖距盘心
+/// 183.7 > 135 绝不碰盘）**；播放时绕轴心摆 13.9°，针尖压在盘下缘
+/// 黑边（距盘心 132，恰在盘缘 135 内沿 = 用户点单「播放时与下方的
+/// 黑色边缘接触」）。质感：深灰哑光碳臂（非纯银金属）+ 弱高光。
 ///
-/// 几何验算（叠在 320×320 Stack，盘心 (160,160) 半径 135，中心图 90；
-/// v2.9.43 大长臂重做，v2.9.42 杆 56 比例失衡被否）：
-/// 容器 140×170 @ left:198, top:-12 → 轴心 local(110,18) = 全局 (308,6)，
-/// 距盘心 213.6 ✓ 盘外。轴心到针尖长 120（杆 120 = 0.89×盘半径，QQ 比例），
-/// 针尖全局 (308,126)：未播放距盘心 151.9 ✓ 悬空（针头左缘 296 > 该高度
-/// 盘缘 290.6，头罩也不擦盘）；摆 22° 后针尖 (263,117.3) 距盘心
-/// 111.6 ∈ (92,133) ✓ 外缘带，不进中心图像。
+/// 几何验算（tmp/arm_geom_v46.py，叠在 320×320 Stack，盘心 (160,160)
+/// 半径 135，中心图 90）：容器 140×295 @ left:185, top:-12 →
+/// 轴心 local(123,18) = 全局 (308,6)，距盘心 213.6 盘外；
+/// 杆长 263 ≈ 1.95×盘半径（QQ 比例，v2.9.43 的 120 用户嫌短）；
+/// 播放摆 13.9° 后针尖 (244.8,261.1) 距盘心 132 ✓ 压盘下缘；
+/// 杆身离盘心最近 106.7 > 90 不压中心图；针头罩左缘 233.8 <
+/// 该高度盘右缘 249.4（头罩落在盘面上，接触感真实）。
 class _ToneArm extends StatelessWidget {
   final bool playing;
   const _ToneArm({required this.playing});
@@ -527,100 +558,120 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      turns: (playing ? 22 : 0) / 360,
+      turns: (playing ? 13.9 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
-      alignment: const Alignment(-1 + 2 * 110 / 140, -1 + 2 * 18 / 170),
+      alignment: const Alignment(-1 + 2 * 123 / 140, -1 + 2 * 18 / 295),
       child: SizedBox(
         width: 140,
-        height: 170,
+        height: 295,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // 底座（轴心）：QQ 式圆座，轴心即摆动轴 local(110,18)
+            // 底座（轴心）：哑光深灰圆座，轴心即摆动轴 local(123,18)
             Positioned(
-              left: 92, top: 0,
+              left: 105,
+              top: 0,
               child: Container(
-                width: 36, height: 36,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const RadialGradient(
                     center: Alignment(-0.4, -0.6),
                     radius: 1.1,
                     colors: [
-                      Color(0xFFF2F2F2), Color(0xFFB9B9B9),
-                      Color(0xFF6E6E6E),
+                      Color(0xFF5A5A5E),
+                      Color(0xFF3C3C40),
+                      Color(0xFF26262A),
                     ],
                     stops: [0.0, 0.55, 1.0],
                   ),
                   boxShadow: [
                     BoxShadow(
-                        color: Colors.black45,
-                        blurRadius: 8, offset: const Offset(2, 3)),
+                      color: Colors.black45,
+                      blurRadius: 8,
+                      offset: const Offset(2, 3),
+                    ),
                   ],
                 ),
                 child: Center(
                   child: Container(
-                    width: 12, height: 12,
+                    width: 12,
+                    height: 12,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: const Color(0xFF4A4A4A),
+                      color: const Color(0xFF151517),
                       border: Border.all(
-                          color: const Color(0xFFD8D8D8), width: 1.5),
+                        color: const Color(0xFF6E6E74),
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-            // 主臂杆：从轴心竖直向下（未播放态），银色金属渐变+中线高光
+            // 主臂杆：从轴心竖直向下（未播放态）——深灰哑光碳质感，
+            // 中段一道弱高光（低调，不做纯银镜面感）
             Positioned(
-              left: 107, top: 18,
+              left: 120,
+              top: 18,
               child: Container(
-                width: 6, height: 120,
+                width: 6,
+                height: 263,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(3),
                   gradient: const LinearGradient(
                     begin: Alignment.centerLeft,
                     end: Alignment.centerRight,
                     colors: [
-                      Color(0xFF7E7E7E), Color(0xFFEDEDED),
-                      Color(0xFFC2C2C2), Color(0xFF6F6F6F),
+                      Color(0xFF2A2A2E),
+                      Color(0xFF4E4E54),
+                      Color(0xFF3A3A3F),
+                      Color(0xFF1E1E22),
                     ],
-                    stops: [0.0, 0.35, 0.65, 1.0],
+                    stops: [0.0, 0.42, 0.6, 1.0],
                   ),
                   boxShadow: const [
                     BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 5, offset: Offset(2, 3)),
+                      color: Colors.black38,
+                      blurRadius: 5,
+                      offset: Offset(2, 3),
+                    ),
                   ],
                 ),
               ),
             ),
-            // 针头（杆末端）：斜切头罩，针头中心 = local(110,138) = 全局针尖
+            // 针头（杆末端）：哑光深灰头罩，针头中心 = local(123,281) = 全局针尖
             Positioned(
-              left: 99, top: 127,
+              left: 112,
+              top: 270,
               child: Container(
-                width: 22, height: 22,
+                width: 22,
+                height: 22,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(5),
                   gradient: const LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [Color(0xFFDADADA), Color(0xFF9A9A9A)],
+                    colors: [Color(0xFF55555B), Color(0xFF2C2C30)],
                   ),
-                  border: Border.all(color: const Color(0xFF5E5E5E), width: 1),
+                  border: Border.all(color: const Color(0xFF17171A), width: 1),
                   boxShadow: const [
                     BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 4, offset: Offset(1, 2)),
+                      color: Colors.black38,
+                      blurRadius: 4,
+                      offset: Offset(1, 2),
+                    ),
                   ],
                 ),
                 child: Center(
                   child: Container(
-                    width: 5, height: 5,
+                    width: 5,
+                    height: 5,
                     decoration: const BoxDecoration(
                       shape: BoxShape.circle,
-                      color: Color(0xFF2E2E2E),
+                      color: Color(0xFF0E0E10),
                     ),
                   ),
                 ),
@@ -701,7 +752,9 @@ class _ModeButton extends StatelessWidget {
       builder: (context, mode, _) => IconButton(
         tooltip: _labels[mode],
         iconSize: 28,
-        color: mode == PlayMode.sequence ? Colors.grey.shade500 : const Color(0xFF7C4DFF),
+        color: mode == PlayMode.sequence
+            ? Colors.grey.shade500
+            : const Color(0xFF7C4DFF),
         onPressed: handler.cyclePlayMode,
         icon: Icon(_icons[mode]),
       ),
@@ -725,7 +778,8 @@ class _SpeedButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
             border: Border.all(
-                color: v == 1.0 ? Colors.grey.shade600 : const Color(0xFF7C4DFF)),
+              color: v == 1.0 ? Colors.grey.shade600 : const Color(0xFF7C4DFF),
+            ),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(
@@ -771,8 +825,9 @@ class _SpeedSliderSheetState extends State<_SpeedSliderSheet> {
   static const _min = 0.25, _max = 4.0;
   static const _ticks = [0.5, 1.0, 1.5, 2.0, 3.0];
 
-  String _fmt(double v) =>
-      v == v.roundToDouble() ? '${v.toStringAsFixed(0)}x' : '${v.toStringAsFixed(2)}x';
+  String _fmt(double v) => v == v.roundToDouble()
+      ? '${v.toStringAsFixed(0)}x'
+      : '${v.toStringAsFixed(2)}x';
 
   void _commit(double v) {
     widget.handler.setSpeed(v.clamp(_min, _max));
@@ -788,23 +843,29 @@ class _SpeedSliderSheetState extends State<_SpeedSliderSheet> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('播放倍速',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text(
+              '播放倍速',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
             // 一键回原速
             TextButton(
               onPressed: () {
                 setState(() => _dragging = null);
                 _commit(1.0);
               },
-              child: Text('回 1.0x',
-                  style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+              child: Text(
+                '回 1.0x',
+                style: TextStyle(color: Theme.of(context).colorScheme.primary),
+              ),
             ),
           ],
         ),
         // 大号当前值展示
         Center(
-          child: Text(_fmt(cur),
-              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold)),
+          child: Text(
+            _fmt(cur),
+            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+          ),
         ),
         Slider(
           value: cur.clamp(_min, _max),
@@ -822,7 +883,10 @@ class _SpeedSliderSheetState extends State<_SpeedSliderSheet> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('0.25x', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            Text(
+              '0.25x',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+            ),
             ...[
               for (final t in _ticks)
                 GestureDetector(
@@ -831,20 +895,29 @@ class _SpeedSliderSheetState extends State<_SpeedSliderSheet> {
                     _commit(t);
                   },
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                    child: Text(_fmt(t),
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: (cur - t).abs() < 0.001
-                                ? Theme.of(context).colorScheme.primary
-                                : Colors.grey.shade600,
-                            fontWeight: (cur - t).abs() < 0.001
-                                ? FontWeight.bold
-                                : FontWeight.normal)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      _fmt(t),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: (cur - t).abs() < 0.001
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.grey.shade600,
+                        fontWeight: (cur - t).abs() < 0.001
+                            ? FontWeight.bold
+                            : FontWeight.normal,
+                      ),
+                    ),
                   ),
                 ),
             ],
-            Text('4.0x', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            Text(
+              '4.0x',
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+            ),
           ],
         ),
         const SizedBox(height: 4),
@@ -866,7 +939,9 @@ class _PlayButton extends StatelessWidget {
           iconSize: 64,
           color: Colors.white,
           onPressed: playing ? handler.pause : handler.play,
-          icon: Icon(playing ? Icons.pause_circle_filled : Icons.play_circle_filled),
+          icon: Icon(
+            playing ? Icons.pause_circle_filled : Icons.play_circle_filled,
+          ),
         );
       },
     );
@@ -883,23 +958,29 @@ class _SeekRow extends StatelessWidget {
       builder: (context, pos) {
         // 切歌瞬间 setAudioSource 会把 player.duration 清零（加载完才恢复），
         // 总时间闪 0——回退 mediaItem 预载时长（切歌即有，v2.9.36）
-        final dur = handler.player.duration ??
+        final dur =
+            handler.player.duration ??
             handler.mediaItem.value?.duration ??
             Duration.zero;
         final cur = pos.data ?? Duration.zero;
         return Row(
           children: [
-            Text(_fmt(cur), style: const TextStyle(color: Colors.grey, fontSize: 11)),
+            Text(
+              _fmt(cur),
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
             Expanded(
               child: Slider(
                 value: dur.inMilliseconds > 0
                     ? cur.inMilliseconds / dur.inMilliseconds
                     : 0,
-                onChanged: (v) =>
-                    handler.seek(dur * v),
+                onChanged: (v) => handler.seek(dur * v),
               ),
             ),
-            Text(_fmt(dur), style: const TextStyle(color: Colors.grey, fontSize: 11)),
+            Text(
+              _fmt(dur),
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
           ],
         );
       },
@@ -924,9 +1005,7 @@ class PlayerProgressBar extends StatelessWidget {
     // 点击任意位置跳转；之前是纯展示 LinearProgressIndicator 不可拖
     return const SizedBox(
       height: 16,
-      child: Center(
-        child: DraggableProgressBar(),
-      ),
+      child: Center(child: DraggableProgressBar()),
     );
   }
 }
@@ -950,7 +1029,9 @@ class MiniBar extends StatelessWidget {
         return Container(
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            border: Border(top: BorderSide(color: Colors.grey.shade800, width: 0.5)),
+            border: Border(
+              top: BorderSide(color: Colors.grey.shade800, width: 0.5),
+            ),
           ),
           child: ListTile(
             dense: true,
@@ -959,16 +1040,26 @@ class MiniBar extends StatelessWidget {
               child: uri != null
                   ? CachedNetworkImage(
                       imageUrl: uri.toString(),
-                      width: 42, height: 42, fit: BoxFit.cover,
+                      width: 42,
+                      height: 42,
+                      fit: BoxFit.cover,
                       errorWidget: (_, __, ___) =>
                           const Icon(Icons.album, size: 30),
                     )
                   : const Icon(Icons.album, size: 30),
             ),
-            title: Text(item.title,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
-            subtitle: Text(item.artist ?? '',
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+            title: Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14),
+            ),
+            subtitle: Text(
+              item.artist ?? '',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11),
+            ),
             onTap: onOpenPlayer,
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -983,7 +1074,10 @@ class MiniBar extends StatelessWidget {
                     );
                   },
                 ),
-                IconButton(icon: const Icon(Icons.skip_next), onPressed: handler.skipToNext),
+                IconButton(
+                  icon: const Icon(Icons.skip_next),
+                  onPressed: handler.skipToNext,
+                ),
               ],
             ),
           ),

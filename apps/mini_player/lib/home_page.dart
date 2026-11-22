@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
 import 'cloud_page.dart';
+import 'cover_store.dart';
 import 'confirm_dialog.dart';
 import 'list_store.dart';
 import 'main.dart' show ThemeChanger;
@@ -854,30 +856,10 @@ class SongTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       key: ValueKey('tile_${song.id}'),
-      leading: coverUrlOverride != null
-          ? ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: CachedNetworkImage(
-                imageUrl: coverUrlOverride!,
-                width: 48,
-                height: 48,
-                fit: BoxFit.cover,
-                errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
-              ),
-            )
-          : song.coverId != null
-              ? ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: CachedNetworkImage(
-                    imageUrl: client.coverUrl(song.coverId!, size: 120),
-                    width: 48,
-                    height: 48,
-                    fit: BoxFit.cover,
-                    errorWidget: (_, __, ___) =>
-                        const Icon(Icons.music_note, size: 36),
-                  ),
-                )
-              : const Icon(Icons.music_note, size: 36),
+      // v2.9.46：封面本地优先（CoverStore files 目录）——离线也有封面，
+      // 本地没有才走网络并顺带落盘（连接成功后会后台预取全库）
+      leading: _TileCover(
+          client: client, coverId: song.coverId, overrideUrl: coverUrlOverride),
       title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Row(children: [
         Flexible(
@@ -894,5 +876,75 @@ class SongTile extends StatelessWidget {
       onTap: onTap,
       onLongPress: onLongPress,
     );
+  }
+}
+
+/// 曲库行封面（v2.9.46 离线完整体验）：本地有 CoverStore 缓存文件直接
+/// FileImage（离线可用）；没有则走 CachedNetworkImage（在线顺带由预取
+/// 任务落盘）。下载占位行等无 coverId 的一律音符占位图标。
+class _TileCover extends StatefulWidget {
+  final Subsonic client;
+  final String? coverId;
+  final String? overrideUrl;
+  const _TileCover(
+      {required this.client, this.coverId, this.overrideUrl});
+
+  @override
+  State<_TileCover> createState() => _TileCoverState();
+}
+
+class _TileCoverState extends State<_TileCover> {
+  File? _local;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TileCover old) {
+    super.didUpdateWidget(old);
+    if (old.coverId != widget.coverId ||
+        old.overrideUrl != widget.overrideUrl) {
+      _local = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final cid = widget.coverId;
+    if (cid == null) return;
+    final f = await CoverStore.fileOf(cid, 120);
+    if (mounted && f != null && f.path != (_local?.path ?? '')) {
+      setState(() => _local = f);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget img;
+    if (_local != null) {
+      img = Image.file(_local!, width: 48, height: 48, fit: BoxFit.cover);
+    } else if (widget.overrideUrl != null) {
+      img = CachedNetworkImage(
+        imageUrl: widget.overrideUrl!,
+        width: 48,
+        height: 48,
+        fit: BoxFit.cover,
+        errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
+      );
+    } else if (widget.coverId != null) {
+      img = CachedNetworkImage(
+        imageUrl: widget.client.coverUrl(widget.coverId!, size: 120),
+        width: 48,
+        height: 48,
+        fit: BoxFit.cover,
+        errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
+      );
+    } else {
+      img = const Icon(Icons.music_note, size: 36);
+    }
+    return ClipRRect(borderRadius: BorderRadius.circular(6), child: img);
   }
 }

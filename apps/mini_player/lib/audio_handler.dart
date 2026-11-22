@@ -248,8 +248,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       if (localPath != null) {
         OfflineStore.touch(song.id); // LRU: 最近使用
       } else {
-        // 播完的歌转存离线曲库（异步不阻塞）：LockCaching 缓存在 temp 目录
-        // 会被系统清理掉，转存 files 目录后离线必播
+        // v2.9.46：开始播放就后台转存（不再等听完）——LockCaching 边播
+        // 边落盘，切歌前缓存已有大半；importFile 有最短长度校验兜底。
+        // 旧行为等 completed，中途切歌/跳歌 = 白播，离线库增长极慢。
         unawaited(_persistToOffline(song));
       }
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
@@ -283,20 +284,25 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   /// 播完的歌转存离线曲库（v2.9.37）：等播完（processingState==completed）
   /// 后把 LockCaching 已完整落盘的缓存拷进 OfflineStore。
   Future<void> _persistToOffline(Song song) async {
+    // v2.9.46：改为轮询转存（不再等 completed）。播放中途 LockCaching
+    // 缓存文件就在增长，边播边试；切歌后本函数已拿到的文件引用不受
+    // dispose 影响。轮询直到文件稳定（两次大小一致且 >64KB）或超时。
     try {
-      // 等这首歌播完（completed）：此刻缓存文件才完整
-      await player.processingStateStream
-          .firstWhere((s) => s == ProcessingState.completed)
-          .timeout(const Duration(minutes: 30));
-    } catch (_) {
-      return; // 超时/出错：放弃转存，下次播放再试
-    }
-    try {
-      // _playAt 创建的 LockCachingAudioSource 已随切歌 dispose，
-      // 直接按 URL 规则重算缓存路径
-      final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
-          .cacheFile;
-      if (await file.exists()) await OfflineStore.importFile(song.id, file);
+      final deadline = DateTime.now().add(const Duration(minutes: 30));
+      int lastLen = -1;
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(seconds: 5));
+        final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
+            .cacheFile;
+        if (!await file.exists()) continue;
+        final len = await file.length();
+        // 大小稳定（≥64KB）视为已完整，立即转存
+        if (len >= 64 * 1024 && len == lastLen) {
+          await OfflineStore.importFile(song.id, file);
+          return;
+        }
+        lastLen = len;
+      }
     } catch (_) {}
   }
 
@@ -310,7 +316,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         msg.contains('connection') ||
         msg.contains('timed out') ||
         msg.contains('timeout')) {
-      return '连不上服务器';
+      // v2.9.46：离线点未缓存的歌，文案讲清楚原因和出路（这首歌手机上
+      // 没有音频文件），不再只说「连不上服务器」让用户莫名其妙
+      return '本机无缓存且当前离线；联网后播放一次即自动缓存，或到「离线缓存管理」批量缓存';
     }
     if (msg.contains('404') || msg.contains('format')) return '音源不可用';
     return '连接正常但播放出错，请重试';
