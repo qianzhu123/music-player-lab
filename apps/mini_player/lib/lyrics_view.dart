@@ -269,36 +269,10 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    // v2.9.47 恢复（用户点单：歌词页顶部要有歌名+歌手，QQ 式）；
-    // 歌词列表里那行重复的当前句不额外显示。顶部信息区随内容滚动。
-    final item = widget.handler.mediaItem.value;
-    return Column(
-      children: [
-        // ---- 顶部信息区：歌名 + 歌手（通栏左对齐，QQ 式）----
-        SizedBox(
-          width: double.infinity,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(28, 18, 28, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(item?.title ?? '',
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                Text(item?.artist ?? '',
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: Colors.grey.shade400, fontSize: 14)),
-              ],
-            ),
-          ),
-        ),
-        Expanded(
-          child: GestureDetector(
+    // v2.9.48 终局（用户原话定死）：歌词页 = 纯歌词列表，不要顶部歌名/歌手、
+    // 不要一行当前句（这些只在播放页下方展示）。之前两轮反复增删均因
+    // 误解此语义——此布局已定死，勿再动。
+    return GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
       onPanDown: (_) =>
           _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
@@ -381,9 +355,6 @@ class _LyricsViewState extends State<LyricsView> {
           },
         ),
       ),
-    ),
-        ),
-      ],
     );
   }
 }

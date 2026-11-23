@@ -1,0 +1,127 @@
+/// 唱针臂（v2.9.46 再造：加长 + 非纯金属质感，几何经脚本验算）：
+/// QQ 式长臂——底座轴心盘外右上角，**未播放臂垂直悬空（针尖距盘心
+/// 183.7 > 135 绝不碰盘）**；播放时绕轴心摆 13.9°，针尖压在盘下缘
+/// 黑边（距盘心 132，恰在盘缘 135 内沿 = 用户点单「播放时与下方的
+/// 黑色边缘接触」）。质感：深灰哑光碳臂（非纯银金属）+ 弱高光。
+///
+/// 几何验算（tmp/arm_geom_v46.py，叠在 320×320 Stack，盘心 (160,160)
+/// 半径 135，中心图 90）：容器 140×295 @ left:185, top:-12 →
+/// 轴心 local(123,18) = 全局 (308,6)，距盘心 213.6 盘外；
+/// 杆长 263 ≈ 1.95×盘半径（QQ 比例，v2.9.43 的 120 用户嫌短）；
+/// 播放摆 13.9° 后针尖 (244.8,261.1) 距盘心 132 ✓ 压盘下缘；
+/// 杆身离盘心最近 106.7 > 90 不压中心图；针头罩左缘 233.8 <
+/// 该高度盘右缘 249.4（头罩落在盘面上，接触感真实）。
+class _ToneArm extends StatelessWidget {
+  final bool playing;
+  const _ToneArm({required this.playing});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedRotation(
+      turns: (playing ? 13.9 : 0) / 360,
+      duration: const Duration(milliseconds: 700),
+      curve: Curves.easeOutCubic,
+      alignment: const Alignment(-1 + 2 * 123 / 140, -1 + 2 * 18 / 295),
+      child: SizedBox(
+        width: 140,
+        height: 295,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // 底座（轴心）：哑光深灰圆座，轴心即摆动轴 local(123,18)
+            Positioned(
+              left: 105, top: 0,
+              child: Container(
+                width: 36, height: 36,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const RadialGradient(
+                    center: Alignment(-0.4, -0.6),
+                    radius: 1.1,
+                    colors: [
+                      Color(0xFF5A5A5E), Color(0xFF3C3C40),
+                      Color(0xFF26262A),
+                    ],
+                    stops: [0.0, 0.55, 1.0],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                        color: Colors.black45,
+                        blurRadius: 8, offset: const Offset(2, 3)),
+                  ],
+                ),
+                child: Center(
+                  child: Container(
+                    width: 12, height: 12,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFF151517),
+                      border: Border.all(
+                          color: const Color(0xFF6E6E74), width: 1.5),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // 主臂杆：从轴心竖直向下（未播放态）——深灰哑光碳质感，
+            // 中段一道弱高光（低调，不做纯银镜面感）
+            Positioned(
+              left: 120, top: 18,
+              child: Container(
+                width: 6, height: 263,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(3),
+                  gradient: const LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      Color(0xFF2A2A2E), Color(0xFF4E4E54),
+                      Color(0xFF3A3A3F), Color(0xFF1E1E22),
+                    ],
+                    stops: [0.0, 0.42, 0.6, 1.0],
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Colors.black38,
+                        blurRadius: 5, offset: Offset(2, 3)),
+                  ],
+                ),
+              ),
+            ),
+            // 针头（杆末端）：哑光深灰头罩，针头中心 = local(123,281) = 全局针尖
+            Positioned(
+              left: 112, top: 270,
+              child: Container(
+                width: 22, height: 22,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(5),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF55555B), Color(0xFF2C2C30)],
+                  ),
+                  border: Border.all(color: const Color(0xFF17171A), width: 1),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Colors.black38,
+                        blurRadius: 4, offset: Offset(1, 2)),
+                  ],
+                ),
+                child: Center(
+                  child: Container(
+                    width: 5, height: 5,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Color(0xFF0E0E10),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+

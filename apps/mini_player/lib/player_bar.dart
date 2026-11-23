@@ -680,7 +680,10 @@ class _ToneArm extends StatelessWidget {
             Positioned(
               left: 138 - 4, top: 18 + 230, // 条左上角 local(134,248)
               child: Transform.rotate(
-                angle: -40 * pi / 180,
+                // ⚠️ 2.9.48 二修：Flutter Transform.rotate 正角度=顺时针，
+                // 竖条 (0,1) 转 +40° → (-sin40, cos40) = 甩向左下（盘侧）；
+                // 之前 -40° 甩向右下（离盘）= 用户截图「完全反了」。
+                angle: 40 * pi / 180,
                 alignment: Alignment.topCenter, // 绕条顶端=肘点
                 child: Container(
                   width: 8, height: 60,
