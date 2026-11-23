@@ -261,10 +261,10 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           // source 即恢复，与用户实测「第二次点就正常」一致）
           var file = await source.cacheFile;
           if (!await file.exists()) {
+            // 换全新 source 重试一次（成功则落回正常流程继续 play）
             try {
               await player.setAudioSource(
                   LockCachingAudioSource(Uri.parse(song.streamUrl)));
-              return; // 重试成功：跳过后续 cacheFile 兜底
             } catch (_) {}
             file = await source.cacheFile;
           }

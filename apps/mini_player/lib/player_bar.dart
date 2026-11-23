@@ -537,22 +537,27 @@ class _MiniLyricsState extends State<_MiniLyrics> {
   @override
   Widget build(BuildContext context) {
     final ls = lines;
-    if (ls == null || ls.isEmpty) return const SizedBox.shrink();
+    // v2.9.50：前奏期（还没有任何歌词行）不再整块消失——固定占一行高度
+    // 的可点区域，避免「前奏时一行歌词没了/出现时布局跳动」（用户 11-23
+    // 点单「歌曲前奏的时候那个一行歌词没有展示」）。前奏期显示灰色提示。
+    if (ls == null || ls.isEmpty) return const SizedBox(height: 20);
     final cur = (_curLine >= 0 && _curLine < ls.length)
         ? ls[_curLine].text
         : '';
-    if (cur.isEmpty) return const SizedBox.shrink();
     return GestureDetector(
       onTap: widget.onTap,
       behavior: HitTestBehavior.opaque,
-      child: Text(
-        cur,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.left,
-        style: TextStyle(
-          color: Colors.white.withValues(alpha: 0.75),
-          fontSize: 14,
+      child: SizedBox(
+        height: 20,
+        child: Text(
+          cur.isEmpty ? '…' : cur,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.left,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: cur.isEmpty ? 0.35 : 0.75),
+            fontSize: 14,
+          ),
         ),
       ),
     );
@@ -563,11 +568,14 @@ class _MiniLyricsState extends State<_MiniLyrics> {
 /// **配重锤（轴心上方圆柱）+ 长直杆 + 末端 S 弯头壳（弯向盘面）+ 针尖**。
 /// 未播放杆垂直、针头壳弯向盘侧悬在盘右下外（针尖距盘心 163.9 > 135 不碰盘）；
 /// 播放整臂绕轴心**顺时针**摆 10°（turns:+10/360），针尖落在盘缘外带
-/// （距盘心 127.3 =「压在黑色边缘」）。杆/头壳离盘心最近 119/125 > 90
-/// 绝不压中心图。⚠️ 首版横条头壳+turns:-10 两处方向都反：播放时摆离盘。
-///
-/// 容器 160×310 @ left:170, top:-12；轴心 local(138,18) = 全局(308,6)。
-/// 杆长 230（轴心→肘），头壳 60（肘→针尖，与杆轴弯 -40°）。
+/// 唱针臂（v2.9.50 重做，QQ 参考图同款**一根连续金属杆**）：
+/// CustomPaint 一条 path 从轴心画到针尖（先直后 S 弯），stroke 渐变
+/// 金属高光——不再是「竖条+方块」拼接（用户 11-23 点单「明显的拼接痕迹」）。
+/// 末端白圆头罩（QQ 式）+ 细针。几何验算 tmp/arm_geom_v50.py：
+/// 静止针尖距盘心 138.6（盘外悬空）；播放整臂摆 +5°（turns:+5/360，
+/// 顺时针=向盘侧）针尖 120.8 落盘缘黑带（118-133）；杆最近 99/115 > 90
+/// 不压中心图。⚠️ 旋转方向铁律：y-down 坐标正角=顺时针=(0,1)甩向左（盘侧）。
+/// 容器 160×310 @ left:170, top:-12；轴心 local(138,18)=全局(308,6)。
 class _ToneArm extends StatelessWidget {
   final bool playing;
   const _ToneArm({required this.playing});
@@ -575,9 +583,7 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      // v2.9.47 修正：+10°（顺时针）整臂摆向盘侧，针尖落盘缘（127.3）；
-      // 之前 -10° 摆反方向（针尖离盘 201）。
-      turns: (playing ? 10 : 0) / 360,
+      turns: (playing ? 5 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
       alignment: const Alignment(-1 + 2 * 138 / 160, -1 + 2 * 18 / 310),
@@ -587,7 +593,7 @@ class _ToneArm extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // ---- 配重锤（轴心上方，QQ 同款金属圆柱）----
+            // ---- 配重锤（轴心上方金属圆柱，QQ 同款）----
             Positioned(
               left: 128, top: -34,
               child: Container(
@@ -611,7 +617,7 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // ---- 底座（轴心圆盘，QQ 同款白色圆座）----
+            // ---- 底座圆盘（轴心，QQ 同款白圆座）----
             Positioned(
               left: 121, top: 1,
               child: Container(
@@ -646,91 +652,14 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // ---- 长直杆：轴心竖直向下（未播放态），银色金属渐变 ----
-            Positioned(
-              left: 135, top: 18,
-              child: Container(
-                width: 6, height: 230,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(3),
-                  gradient: const LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    colors: [
-                      Color(0xFF7E7E84), Color(0xFFEDEDF1),
-                      Color(0xFFC2C2C8), Color(0xFF6F6F75),
-                    ],
-                    stops: [0.0, 0.35, 0.65, 1.0],
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 4, offset: Offset(2, 2)),
-                  ],
-                ),
-              ),
-            ),
-            // ---- S 弯头壳（肘→针尖，向盘侧弯 40°）：竖条 8×60 从肘点
-            // 向下伸，绕条顶端（topCenter=肘点）旋转 -40°（条尖甩向盘侧
-            // -x），末端（条底部）挂针头罩。tmp/arm_geom_v47.py 验证：
-            // rest 针尖 local(99.4,294.0)=global(269.4,282.0) 距盘心 163.9
-            // 悬空；播放整臂 +10°（AnimatedRotation turns:+10/360 顺时针
-            // 摆向盘）针尖 global(222.1,271.1) 距盘心 127.3 落盘缘黑带。
-            // ⚠️ 2.9.47 首版曾用横条+错误转角方向：播放时摆离盘（201）。
-            Positioned(
-              left: 138 - 4, top: 18 + 230, // 条左上角 local(134,248)
-              child: Transform.rotate(
-                // ⚠️ 2.9.48 二修：Flutter Transform.rotate 正角度=顺时针，
-                // 竖条 (0,1) 转 +40° → (-sin40, cos40) = 甩向左下（盘侧）；
-                // 之前 -40° 甩向右下（离盘）= 用户截图「完全反了」。
-                angle: 40 * pi / 180,
-                alignment: Alignment.topCenter, // 绕条顶端=肘点
-                child: Container(
-                  width: 8, height: 60,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(4),
-                    gradient: const LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        Color(0xFFE6E6EA), Color(0xFFB5B5BB),
-                        Color(0xFF84848A),
-                      ],
-                      stops: [0.0, 0.5, 1.0],
-                    ),
-                  ),
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: Container(
-                      width: 15, height: 16,
-                      margin: const EdgeInsets.only(bottom: -3),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
-                        gradient: const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xFFE0E0E5), Color(0xFF97979D)],
-                        ),
-                        border: Border.all(
-                            color: const Color(0xFF6B6B71), width: 1),
-                        boxShadow: const [
-                          BoxShadow(
-                              color: Colors.black38,
-                              blurRadius: 3, offset: Offset(1, 2)),
-                        ],
-                      ),
-                      child: Center(
-                        child: Container(
-                          width: 4, height: 4,
-                          decoration: const BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Color(0xFF3A3A3E),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+            // ---- 连续 S 曲线臂杆 + 白圆头罩 + 细针（一条 CustomPaint）----
+            // 杆：轴心(138,18) 直落肘点(138,248)，贝塞尔 S 弯到头罩心
+            // (118,290)；头罩白色圆 (r9)，针从罩底 (118,300) 伸出 6px。
+            const Positioned(
+              left: 0, top: 0,
+              child: SizedBox(
+                width: 160, height: 320,
+                child: CustomPaint(painter: _ToneArmPainter()),
               ),
             ),
           ],
@@ -738,6 +667,76 @@ class _ToneArm extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 臂杆画笔：一条 path（直段+贝塞尔 S 弯）+ 白圆头罩 + 细针。
+/// 几何与 tmp/arm_geom_v50.py 验算一致，勿单改一端。
+class _ToneArmPainter extends CustomPainter {
+  const _ToneArmPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const pivot = Offset(138, 18);
+    const elbow = Offset(138, 248);
+    const head = Offset(118, 290); // 头罩圆心
+    final rod = Path()
+      ..moveTo(pivot.dx, pivot.dy)
+      ..lineTo(elbow.dx, elbow.dy)
+      ..cubicTo(138, 272, 126, 272, head.dx, head.dy);
+
+    // 金属杆：叠三层 stroke——底粗深色、中亮高光、细白芯，模拟圆柱高光
+    final deep = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 7
+      ..strokeCap = StrokeCap.round
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFF9A9AA0), Color(0xFF7E7E84), Color(0xFF6F6F75)],
+      ).createShader(Rect.fromPoints(pivot, head));
+    canvas.drawPath(rod, deep);
+    final mid = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.5
+      ..strokeCap = StrokeCap.round
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFFEDEDF1), Color(0xFFC9C9CF), Color(0xFFB0B0B6)],
+      ).createShader(Rect.fromPoints(pivot, head));
+    canvas.drawPath(rod, mid);
+    final core = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFFF8F8FA);
+    canvas.drawPath(rod, core);
+
+    // 白圆头罩（QQ 式小圆头，针藏里面）
+    final shell = Paint()
+      ..shader = const RadialGradient(
+        center: Alignment(-0.3, -0.4),
+        radius: 1.2,
+        colors: [Color(0xFFFDFDFE), Color(0xFFE4E4E9), Color(0xFFB9B9BF)],
+        stops: [0.0, 0.6, 1.0],
+      ).createShader(Rect.fromCircle(center: head, radius: 9));
+    canvas.drawCircle(head, 9, Paint()..color = Colors.black26);
+    canvas.drawCircle(
+        head.translate(0.8, 1.2), 9, shell); // 底影+主体微错位=立体
+    // 罩上高光点
+    canvas.drawCircle(head.translate(-3, -3.5), 2.2,
+        Paint()..color = Colors.white.withValues(alpha: 0.85));
+
+    // 细针：从头罩底部伸出指向盘面
+    final needle = Paint()
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFF5A5A60);
+    canvas.drawLine(const Offset(118, 298), const Offset(118, 306), needle);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ToneArmPainter oldDelegate) => false;
 }
 
 /// 播放页大封面：有 artUri 用网络封面，否则占位唱片图标。
