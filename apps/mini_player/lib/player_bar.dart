@@ -577,15 +577,16 @@ class _MiniLyricsState extends State<_MiniLyrics> {
 
 /// 唱针臂（v2.9.47 QQ 完全同款结构，几何经脚本验算 tmp/arm_geom_v47.py）：
 /// **配重锤（轴心上方圆柱）+ 长直杆 + 末端 S 弯头壳（弯向盘面）+ 针尖**。
-/// 未播放杆垂直、针头壳弯向盘侧悬在盘右下外（针尖距盘心 163.9 > 135 不碰盘）；
-/// 播放整臂绕轴心**顺时针**摆 10°（turns:+10/360），针尖落在盘缘外带
-/// 唱针臂（v2.9.50 重做，QQ 参考图同款**一根连续金属杆**）：
+/// 唱针臂（v2.9.52 修正摆角，QQ 参考图同款**一根连续金属杆**）：
 /// CustomPaint 一条 path 从轴心画到针尖（先直后 S 弯），stroke 渐变
 /// 金属高光——不再是「竖条+方块」拼接（用户 11-23 点单「明显的拼接痕迹」）。
-/// 末端白圆头罩（QQ 式）+ 细针。几何验算 tmp/arm_geom_v50.py：
-/// 静止针尖距盘心 138.6（盘外悬空）；播放整臂摆 +5°（turns:+5/360，
-/// 顺时针=向盘侧）针尖 120.8 落盘缘黑带（118-133）；杆最近 99/115 > 90
-/// 不压中心图。⚠️ 旋转方向铁律：y-down 坐标正角=顺时针=(0,1)甩向左（盘侧）。
+/// 末端白圆头罩（QQ 式）+ 细针。几何验算（v2.9.52 全局坐标重算）：
+/// ⚠️ v2.9.50 的 +5° 验算错在坐标系——盘心必须取 Stack 全局 (160,160)，
+/// 唱臂容器 @ left:170,top:-12 有偏移；+5° 时头罩距盘心 155.5，仍在盘外
+/// 悬空（用户 11-24 实拍「播放态尾侧根本没碰到唱片」）。重算：+13° 时
+/// 头罩落 126.0（盘缘黑带 118-133 内），杆最近 109.6 > 90 不压中心图，
+/// 配重锤不出画面（Clip.none 下视觉正常）。静止 0° 头罩 174.1 盘外悬空。
+/// ⚠️ 旋转方向铁律：y-down 坐标正角=顺时针=(0,1)甩向左（盘侧）。
 /// 容器 160×310 @ left:170, top:-12；轴心 local(138,18)=全局(308,6)。
 class _ToneArm extends StatelessWidget {
   final bool playing;
@@ -594,7 +595,7 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      turns: (playing ? 5 : 0) / 360,
+      turns: (playing ? 13 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
       alignment: const Alignment(-1 + 2 * 138 / 160, -1 + 2 * 18 / 310),

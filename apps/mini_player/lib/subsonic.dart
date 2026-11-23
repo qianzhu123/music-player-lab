@@ -116,7 +116,15 @@ class Subsonic {
       // 服务端顺序（电脑管理页拖动保存的）：拉取并缓存，离线也能按它排
       await syncServerOrder();
       final serverOrder = await serverOrderIds();
-      if (serverOrder.isNotEmpty) {
+      // v2.9.52 顺序稳定性修复：Navidrome 重扫/重建库会**重新生成全部
+      // song id**（实测 111 条 order 与曲库 118 首交集为 0），旧排序表
+      // 完全失配时若仍套用会掉进「不在表里按入库时间重排」分支——
+      // 列表顺序凭空洗牌（用户点单「顺序不能因版本更新等操作而改变」）。
+      // 对策：命中率高才套用；失配过高视为无排序表，按入库时间排
+      //（与曲库自然顺序一致），并把当前顺序回写服务端让表自我修复。
+      final libIds = songs.map((s) => s.id).toSet();
+      final hitCount = serverOrder.where(libIds.contains).length;
+      if (serverOrder.isNotEmpty && hitCount * 2 >= serverOrder.length) {
         final idx = {for (var i = 0; i < serverOrder.length; i++) serverOrder[i]: i};
         songs.sort((a, b) {
           final ia = idx[a.id], ib = idx[b.id];
@@ -130,6 +138,10 @@ class Subsonic {
         });
       } else {
         songs.sort((a, b) => (b.created ?? '').compareTo(a.created ?? ''));
+        if (serverOrder.isNotEmpty) {
+          // 失配的旧表立即用当前顺序覆盖（fire-and-forget）
+          _rewriteOrder(songs);
+        }
       }
       // 缓存整表（离线回退用）——连同排好序的顺序一起
       try {
@@ -188,6 +200,18 @@ class Subsonic {
         final sp = await SharedPreferences.getInstance();
         await sp.setStringList('server_song_order', order);
       }
+    } catch (_) {}
+  }
+
+  /// v2.9.52：旧排序表失配时用当前顺序回写服务端（fire-and-forget）。
+  void _rewriteOrder(List<Song> songs) {
+    try {
+      final u = Uri.parse(server);
+      final base = '${u.scheme}://${u.host}:45332';
+      http.post(Uri.parse('$base/order'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'order': songs.map((s) => s.id).toList()}))
+          .timeout(const Duration(seconds: 5));
     } catch (_) {}
   }
 

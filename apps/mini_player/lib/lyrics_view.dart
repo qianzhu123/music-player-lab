@@ -124,7 +124,26 @@ class _LyricsViewState extends State<LyricsView> {
   /// 行 i 的顶 = i*52 - 120（offset 系），要对齐到视口顶下 2 行。
   double _followOffset(int i) {
     final raw = i * _lineH - 2 * _lineH;
-    return raw.clamp(0.0, _scroll.position.maxScrollExtent);
+    return raw.clamp(0.0, _maxFollowOffset());
+  }
+
+  /// 滚动极限（v2.9.52 用户点单）：自动跟滚的行程以"最后一句到达视口中间"
+  /// 为上限，不再用底部 420 padding 撑出的 maxScrollExtent——末尾几句
+  /// 不会一路顶到屏幕最下方，最后一句最多停在视口中间。
+  /// 视口中间 = (viewport - lineH) / 2；行 i 顶在视口中间所需 offset =
+  /// i*lineH - 120(padding) - (viewport/2 - lineH/2)。
+  double _maxFollowOffset() {
+    if (!_scroll.hasClients) return 0;
+    final vp = _scroll.position.viewportDimension;
+    final mid = ls_lastIndex * _lineH -
+        120 -
+        (vp / 2 - _lineH / 2);
+    return mid.clamp(0.0, _scroll.position.maxScrollExtent);
+  }
+
+  int get ls_lastIndex {
+    final ls = lines;
+    return ls == null || ls.isEmpty ? 0 : ls.length - 1;
   }
 
   // v2.9.47：自动跟滚平滑动画进行中（屏蔽 _onScroll 的浏览态误触发）
@@ -281,10 +300,45 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    // v2.9.51 撤回：v2.9.50 加的顶部歌名歌手块整块删除（用户 11-23
-    // 「上方的立刻撤回」——之前顶部本来就没有，位置不该动）。歌词页 =
-    // 纯歌词列表，上下都没有歌名/歌手/一行歌词（那些只在播放页盘下方）。
-    return GestureDetector(
+    // v2.9.52：恢复顶部歌名+歌手（用户 11-24 点单「上方应该是歌曲名称和
+    // 歌手名称」——v2.9.51 按 11-23 指令撤回过，以最新指令为准）。
+    // 下方列表仍然只放歌词（不出现一行歌词等任何其他内容）。
+    final mi = widget.handler.mediaItem.value;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(40, 24, 40, 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  mi?.title ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  mi?.artist ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(0.6),
+                    fontSize: 14,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
       onPanDown: (_) =>
           _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
@@ -366,7 +420,10 @@ class _LyricsViewState extends State<LyricsView> {
             );
           },
         ),
-      ),
+              ),
+            ),
+        ),
+      ],
     );
   }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep resources that are only referenced at runtime via getIdentifier()
+     (audio_service resolves androidNotificationIcon by name). Release
+     resource optimization otherwise strips them, causing
+     "Invalid notification (no valid small icon)" crash on first playback. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_notification,@drawable/audio_service_*,@raw/*" />
