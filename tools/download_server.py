@@ -1357,6 +1357,21 @@ class Handler(BaseHTTPRequestHandler):
             out.sort(key=lambda r: r["_score"], reverse=True)
             for r in out:
                 r.pop("_score", None)
+            # v2.9.52：标记曲库已存在（归一化 title+artist 匹配）。
+            # 删除过的歌重搜时 app 端据此撤销 stale 对号、放行重新下载
+            # （此前本地 _doneBook 永久记账，删了歌对号还挂着无法重下）。
+            try:
+                have = {
+                    _norm_txt(f"{s.get('artist', '')} - {s.get('title', '')}")
+                    for s in _nav_search(kw, 50)
+                }
+                for r in out:
+                    r["installed"] = (
+                        _norm_txt(f"{r.get('artist', '')} - {r.get('title', '')}")
+                        in have
+                    )
+            except Exception as e:
+                print(f"[search installed-mark] {e}")
             self._send(200, {"results": out})
         elif u.path == "/status":
             _gc_jobs()

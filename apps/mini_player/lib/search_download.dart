@@ -30,9 +30,13 @@ class _SearchResult {
   final int? duration; // 秒（服务端搜索透出）
   final String pic; // 封面 URL（v2.9.34：各源搜索透出，空则显示图标）
   final String artistPic; // kuwo 无专辑图时的歌手图兜底
+  // v2.9.52：服务端用曲库匹配标记的「已在本地曲库」（title+artist 归一化
+  // 匹配 Navidrome）。删除过的歌重搜时为 false——对号以它为准，stale
+  // 本地账本自动失效，放行重新下载。
+  final bool installed;
   _SearchResult(this.provider, this.id, this.title, this.artist, this.album,
       this.vip, this.hot, this.duration,
-      {this.pic = '', this.artistPic = ''});
+      {this.pic = '', this.artistPic = '', this.installed = false});
 }
 
 /// 结果行封面（v2.9.34）：专辑图 > 歌手图 > 源色唱片图标；
@@ -332,6 +336,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (item['duration'] as num?)?.toInt(),
           pic: (item['pic'] ?? '') as String,
           artistPic: (item['artist_pic'] ?? '') as String,
+          installed: (item['installed'] ?? false) as bool,
         ));
       }
       if (mounted) setState(() => results = out);
@@ -529,10 +534,24 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                                 ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
                                 : ' · 播放${r.hot}');
                         final pr = progress['${r.provider}:${r.id}'];
-                        // 对号永久态：服务端 job 90s 就 GC，对号靠本地账本
+                        // 对号态（v2.9.52 修正）：以**服务端曲库匹配**
+                        // （r.installed）为准——删除过的歌重搜时 installed
+                        // 变 false，本地 stale 账本作废并顺手清除，放行
+                        // 重新下载。刚完成的（服务端 job done/本地新账）
+                        // 也快速亮对号（Navidrome 扫描可能稍有延迟，
+                        // installed 会滞后一拍，两路 OR 兜住）。
+                        final bookKey = '${r.provider}:${r.id}';
+                        // stale 清理：账本记了但曲库里已没有（删过）→ 移除，
+                        // 放行重新下载（v2.9.52 用户点单「删除后重搜还对号」）
+                        if (!r.installed &&
+                            _doneBook.containsKey(bookKey) &&
+                            state != 'done' &&
+                            state != 'downloading') {
+                          _doneBook.remove(bookKey);
+                          _saveBooks();
+                        }
                         final isDoneForever =
-                            _doneBook.containsKey('${r.provider}:${r.id}') ||
-                                state == 'done';
+                            r.installed || state == 'done';
                         // 进度文案：有总量给百分比，没有给已下载 MB
                         String? progText;
                         if (state == 'downloading' && pr != null) {
