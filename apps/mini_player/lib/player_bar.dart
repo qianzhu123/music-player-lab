@@ -44,6 +44,10 @@ class _PlayerFullState extends State<PlayerFull>
   // 点封面/迷你歌词进歌词页（v2.9.37：之前只 setState 不推 PageView，
   // 页面纹丝不动 = 用户「点歌词跳不过去」的根因）
   final PageController _pageCtrl = PageController();
+  // v2.9.51：当前页（0=封面/播放页，1=歌词页）。歌词页上禁止出现
+  // 歌名/歌手/一行歌词——信息区在 PageView 外两页共用，必须按页隐藏
+  //（用户 11-23 点单近十轮反复出现此问题，根因就是没分页）。
+  int _page = 0;
 
   void _gotoLyrics() {
     _pageCtrl.animateToPage(
@@ -107,6 +111,9 @@ class _PlayerFullState extends State<PlayerFull>
                     // 点封面也进歌词（ LyricsView 手动滚动即走，天然支持回滑）
                     child: PageView(
                       controller: _pageCtrl,
+                      onPageChanged: (i) {
+                        if (mounted) setState(() => _page = i);
+                      },
                       children: [
                         GestureDetector(
                           onTap: _gotoLyrics,
@@ -128,39 +135,40 @@ class _PlayerFullState extends State<PlayerFull>
                     ),
                   ),
                   const SizedBox(height: 20),
-                  // v2.9.47：播放页信息区恢复歌名+歌手（用户澄清：上一轮删的
-                  // 是「歌词页下方」那行，播放页的歌名歌手要保留）。宽度通栏
-                  // 铁律不变（外层 Column 会把窄块整体居中）。
-                  SizedBox(
-                    width: double.infinity,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item?.title ?? '',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 6),
-                          Text(item?.artist ?? '',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  color: Colors.grey.shade400, fontSize: 14)),
-                          // v2.9.47 恢复（用户点单：播放页要有一行歌词用来
-                          // 点击进歌词页；歌词页本身有歌词列表就不重复放）
-                          const SizedBox(height: 10),
-                          _MiniLyrics(
-                            client: playerHandlerRef!.client,
-                            handler: playerHandlerRef!,
-                            onTap: _gotoLyrics,
-                          ),
-                        ],
+                  // v2.9.51 铁律：歌名/歌手/一行歌词**只在播放页**（盘下方）
+                  // 显示；滑到歌词页时这块必须彻底消失——信息区在 PageView
+                  // 外两页共用，之前没按页隐藏 = 「歌词页下方出现名称和一行
+                  // 歌词」近十轮返工的真正根因。歌词页上除了歌词列表不许有
+                  // 任何其他内容（用户原话）。
+                  if (_page == 0)
+                    SizedBox(
+                      width: double.infinity,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(item?.title ?? '',
+                                maxLines: 1, overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 6),
+                            Text(item?.artist ?? '',
+                                maxLines: 1, overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    color: Colors.grey.shade400, fontSize: 14)),
+                            const SizedBox(height: 10),
+                            _MiniLyrics(
+                              client: playerHandlerRef!.client,
+                              handler: playerHandlerRef!,
+                              onTap: _gotoLyrics,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                   const Spacer(),
                   const _SeekRow(),
                   // v2.9.34 单行操作：模式 ‹‹ 播放 ›› 队列 设置（六键一行）
@@ -537,10 +545,10 @@ class _MiniLyricsState extends State<_MiniLyrics> {
   @override
   Widget build(BuildContext context) {
     final ls = lines;
-    // v2.9.50：前奏期（还没有任何歌词行）不再整块消失——固定占一行高度
-    // 的可点区域，避免「前奏时一行歌词没了/出现时布局跳动」（用户 11-23
-    // 点单「歌曲前奏的时候那个一行歌词没有展示」）。前奏期显示灰色提示。
-    if (ls == null || ls.isEmpty) return const SizedBox(height: 20);
+    // v2.9.51：前奏期（还没有任何歌词行）保留一行高度（布局不跳），但
+    // 不再显示「…」占位符（用户 11-23 点单：省略号不合理）——空白即可，
+    // 区域本身可点击进歌词页。
+    if (ls == null || ls.isEmpty) return const SizedBox(height: 20, width: double.infinity);
     final cur = (_curLine >= 0 && _curLine < ls.length)
         ? ls[_curLine].text
         : '';
@@ -549,16 +557,19 @@ class _MiniLyricsState extends State<_MiniLyrics> {
       behavior: HitTestBehavior.opaque,
       child: SizedBox(
         height: 20,
-        child: Text(
-          cur.isEmpty ? '…' : cur,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.left,
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: cur.isEmpty ? 0.35 : 0.75),
-            fontSize: 14,
-          ),
-        ),
+        width: double.infinity,
+        child: cur.isEmpty
+            ? null
+            : Text(
+                cur,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.left,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.75),
+                  fontSize: 14,
+                ),
+              ),
       ),
     );
   }
