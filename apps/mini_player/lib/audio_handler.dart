@@ -256,8 +256,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           await player.setAudioSource(source);
         } catch (e) {
           // 网络拉流失败（中途断开等）：查 LockCaching 已完整落盘的缓存文件，
-          // 有就直接播文件
-          final file = await source.cacheFile;
+          // 有就直接播文件；没有则换一个全新 source 重试一次（v2.9.49：
+          // 首次点未播过的歌闪退——LockCaching 内部代理竞态，重开一个
+          // source 即恢复，与用户实测「第二次点就正常」一致）
+          var file = await source.cacheFile;
+          if (!await file.exists()) {
+            try {
+              await player.setAudioSource(
+                  LockCachingAudioSource(Uri.parse(song.streamUrl)));
+              return; // 重试成功：跳过后续 cacheFile 兜底
+            } catch (_) {}
+            file = await source.cacheFile;
+          }
           if (await file.exists()) {
             await player.setFilePath(file.path);
           } else {

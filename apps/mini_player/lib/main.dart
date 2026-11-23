@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
+import 'package:path_provider/path_provider.dart';
 import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
 import 'cover_store.dart';
@@ -21,6 +23,38 @@ import 'updater.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // v2.9.48：崩溃日志落盘（files/crash_log.txt，追加最近 20KB）——
+  // 「首次点击闪退」用户机上无 adb，拿这份文件即可定位。
+  FlutterError.onError = (details) async {
+    FlutterError.presentError(details);
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final f = File('${dir.path}/crash_log.txt');
+      final old = await f.exists() ? await f.length() : 0;
+      final buf = StringBuffer('\n[${DateTime.now().toIso8601String()}] '
+          'FlutterError\n${details.exceptionAsString()}\n'
+          '${details.stack ?? ''}\n');
+      if (old > 20 * 1024) await f.writeAsString('', mode: FileMode.write);
+      await f.writeAsString(buf.toString(), mode: FileMode.append);
+    } catch (_) {}
+  };
+  PlatformDispatcher.instance.onError = (e, st) {
+    try {
+      // 同步上下文里只能 fire-and-forget 写文件
+      unawaited(() async {
+        try {
+          final dir = await getApplicationDocumentsDirectory();
+          final f = File('${dir.path}/crash_log.txt');
+          final old = await f.exists() ? await f.length() : 0;
+          final buf = StringBuffer('\n[${DateTime.now().toIso8601String()}] '
+              'Uncaught\n$e\n$st\n');
+          if (old > 20 * 1024) await f.writeAsString('', mode: FileMode.write);
+          await f.writeAsString(buf.toString(), mode: FileMode.append);
+        } catch (_) {}
+      }());
+    } catch (_) {}
+    return true;
+  };
   // v2.9.41：锁定竖屏（用户点单禁用屏幕旋转）——全 App 只允许竖向
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
