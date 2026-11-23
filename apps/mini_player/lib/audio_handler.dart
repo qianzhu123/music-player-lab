@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -231,8 +232,19 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     }
     try {
       if (localPath != null) {
-        await player.setFilePath(localPath);
-      } else if (_offline()) {
+        // v2.9.51：本地文件存在但加载失败（文件损坏/IO 竞态）时不再直接
+        // 报「本地文件读取失败」——删掉坏文件、localPath 置空，继续走
+        // 下面的在线拉流分支（在线时重新下载，离线时查 LockCaching 缓存）。
+        try {
+          await player.setFilePath(localPath);
+        } catch (_) {
+          try {
+            File(localPath).deleteSync();
+          } catch (_) {}
+          localPath = null;
+        }
+      }
+      if (localPath == null && _offline()) {
         // v2.9.47 纯离线（用户定调：离线播放绝不碰网络）：本地没有整曲文件
         // 时，查 LockCaching 已完整落盘的缓存直接播文件，绝不发起网络请求
         //（之前 LockCaching 离线仍先走网络 = 「Source error」根因）。

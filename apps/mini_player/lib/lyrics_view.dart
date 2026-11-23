@@ -41,6 +41,8 @@ class _LyricsViewState extends State<LyricsView> {
   List<LyricLine>? lines; // null = loading; [] = 无歌词
   String? _loadedFor;
   StreamSubscription<Duration>? _posSub;
+  // mediaItem 广播经 rxdart 转发，元素类型非空 MediaItem
+  StreamSubscription<asvc.MediaItem?>? _mediaSub;
   final ScrollController _scroll = ScrollController();
   int _curLine = -1;
   DateTime _userScrollUntil = DateTime.now(); // 手动滚动后暂停自动跟滚动
@@ -63,19 +65,29 @@ class _LyricsViewState extends State<LyricsView> {
       _loadedFor = cur!.id;
       _load(cur.id);
     }
-    widget.handler.mediaItem.listen(_onMediaChanged);
+    // v2.9.51：mediaItem 订阅必须存起来并在 dispose 取消——之前裸 listen
+    // 永不取消，页面销毁后事件仍打到旧 State（配合 mounted 闸双保险，
+    // 闪退根因修复）。
+    _mediaSub = widget.handler.mediaItem.listen(_onMediaChanged);
     _posSub = widget.handler.player.positionStream.listen(_onPosition);
     _scroll.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    _mediaSub?.cancel();
     _posSub?.cancel();
     _scroll.dispose();
     super.dispose();
   }
 
   void _onMediaChanged(asvc.MediaItem? item) {
+    // ⚠️ 闪退真凶（v2.9.51，crash_log 实锤）：mediaItem 广播事件到达时
+    // State 可能已从树上卸载（切歌瞬间页面重建/生命周期竞态），此时
+    // setState 撞上 element==null 直接抛未捕获异常带崩整个 App。
+    // 特征与用户描述完全吻合：「点一首没播过的歌闪退，第二次正常」——
+    // 切歌触发 mediaItem 同步广播，竞态窗口就一次。
+    if (!mounted) return;
     final id = item?.id;
     if (id == null || id == _loadedFor) return;
     setState(() {
@@ -269,43 +281,10 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    // v2.9.50 终局（用户原话定死）：歌词页顶部 = 歌名 + 歌手（用户 11-23：
-    // 「我说的是歌词界面上方有歌曲名称以及歌手名称，下方的删除」）；
-    // 下方只有歌词列表，绝无一行当前句歌词。⚠️ v2.9.47/48/49 三轮反复
-    // 误解此语义，这条以后勿再动。
-    return Column(
-      children: [
-        // 顶部信息区：歌名 + 歌手（左对齐，QQ 式）
-        Padding(
-          padding: const EdgeInsets.fromLTRB(40, 24, 40, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.handler.mediaItem.value?.title ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                widget.handler.mediaItem.value?.artist ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white.withOpacity(0.6),
-                  fontSize: 13,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: GestureDetector(
+    // v2.9.51 撤回：v2.9.50 加的顶部歌名歌手块整块删除（用户 11-23
+    // 「上方的立刻撤回」——之前顶部本来就没有，位置不该动）。歌词页 =
+    // 纯歌词列表，上下都没有歌名/歌手/一行歌词（那些只在播放页盘下方）。
+    return GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
       onPanDown: (_) =>
           _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
@@ -388,9 +367,6 @@ class _LyricsViewState extends State<LyricsView> {
           },
         ),
       ),
-    ),
-        ),
-      ],
     );
   }
 }

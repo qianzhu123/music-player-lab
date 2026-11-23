@@ -1,9 +1,9 @@
 {
-  "versionCode": 72,
-  "versionName": "2.9.50",
-  "apk": "mini-player-v2.9.50.apk",
-  "notes": "歌词页顶部恢复歌名歌手（下方仅歌词列表）；唱臂重做为连续金属杆（CustomPaint，QQ同款圆头罩）；播放页一行歌词前奏期不消失；删除一键离线下载手动页；新增我的-崩溃日志页（界面上直接看闪退记录）；重试播放路径修复",
+  "versionCode": 73,
+  "versionName": "2.9.51",
+  "apk": "mini-player-v2.9.51.apk",
+  "notes": "闪退根因修复（崩溃日志定位：歌词页失效监听器）；歌词页恢复原始纯列表布局；歌词页不再显示下方歌名歌手与一行歌词；前奏占位空白不显省略号；本地文件损坏自动改走在线播放",
   "version": "2.9.49",
   "code": 71,
-  "url": "mini-player-v2.9.50.apk"
+  "url": "mini-player-v2.9.51.apk"
 }
