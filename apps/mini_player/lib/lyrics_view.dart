@@ -269,9 +269,36 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    // v2.9.47：歌词页顶部歌名+歌手删除（用户澄清点单：删歌词页的，
-    // 播放页的歌名歌手保留）。
-    return GestureDetector(
+    // v2.9.47 恢复（用户点单：歌词页顶部要有歌名+歌手，QQ 式）；
+    // 歌词列表里那行重复的当前句不额外显示。顶部信息区随内容滚动。
+    final item = widget.handler.mediaItem.value;
+    return Column(
+      children: [
+        // ---- 顶部信息区：歌名 + 歌手（通栏左对齐，QQ 式）----
+        SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(28, 18, 28, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(item?.title ?? '',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Text(item?.artist ?? '',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: Colors.grey.shade400, fontSize: 14)),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
       onPanDown: (_) =>
           _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
@@ -354,6 +381,9 @@ class _LyricsViewState extends State<LyricsView> {
           },
         ),
       ),
+    ),
+        ),
+      ],
     );
   }
 }
@@ -413,12 +443,22 @@ class _KaraokeText extends StatelessWidget {
             width: displayW,
             height: fontSize * 1.4,
             child: Stack(
+              // ⚠️两层必须同锚点：曾默认 Stack alignment=center，底层
+              // FittedBox 居中而 Positioned.fill 从左上铺满 → 缩放行两层
+              // 错开 =「重影」（v2.9.47 用户截图实锤）。统一
+              // alignment: topLeft + 内部 Align(centerLeft) 后完全重合。
+              alignment: Alignment.topLeft,
               children: [
                 // 底层：整行未唱色（FittedBox：长行整体缩小，绝不裁字）
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(text, maxLines: 1, style: baseStyle),
+                Positioned.fill(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(text, maxLines: 1, style: baseStyle),
+                    ),
+                  ),
                 ),
                 // 上层：已唱色文本，用 ShaderMask 把 fillW 之外裁掉
                 //（过渡带内 alpha 渐变 = 字内平滑填充；blendMode.dstIn =
@@ -440,10 +480,13 @@ class _KaraokeText extends StatelessWidget {
                       ],
                     ).createShader(bounds),
                     blendMode: BlendMode.dstIn,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
+                    child: Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(text, maxLines: 1, style: doneStyle),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(text, maxLines: 1, style: doneStyle),
+                      ),
                     ),
                   ),
                 ),
