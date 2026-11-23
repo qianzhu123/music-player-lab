@@ -269,10 +269,43 @@ class _LyricsViewState extends State<LyricsView> {
         child: Text('暂无歌词', style: TextStyle(color: Colors.grey, fontSize: 14)),
       );
     }
-    // v2.9.48 终局（用户原话定死）：歌词页 = 纯歌词列表，不要顶部歌名/歌手、
-    // 不要一行当前句（这些只在播放页下方展示）。之前两轮反复增删均因
-    // 误解此语义——此布局已定死，勿再动。
-    return GestureDetector(
+    // v2.9.50 终局（用户原话定死）：歌词页顶部 = 歌名 + 歌手（用户 11-23：
+    // 「我说的是歌词界面上方有歌曲名称以及歌手名称，下方的删除」）；
+    // 下方只有歌词列表，绝无一行当前句歌词。⚠️ v2.9.47/48/49 三轮反复
+    // 误解此语义，这条以后勿再动。
+    return Column(
+      children: [
+        // 顶部信息区：歌名 + 歌手（左对齐，QQ 式）
+        Padding(
+          padding: const EdgeInsets.fromLTRB(40, 24, 40, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.handler.mediaItem.value?.title ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                widget.handler.mediaItem.value?.artist ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.6),
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: GestureDetector(
       // 用户手动滚动后 4 秒内不自动跟滚
       onPanDown: (_) =>
           _userScrollUntil = DateTime.now().add(const Duration(seconds: 4)),
@@ -355,6 +388,9 @@ class _LyricsViewState extends State<LyricsView> {
           },
         ),
       ),
+    ),
+        ),
+      ],
     );
   }
 }

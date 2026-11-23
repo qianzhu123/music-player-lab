@@ -4,9 +4,10 @@ import 'dart:typed_data';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'dart:io' show File, FileMode;
 import 'audio_handler.dart';
 import 'background_page.dart';
-import 'cache_page.dart';
 import 'confirm_dialog.dart';
 import 'custom_audio_page.dart';
 import 'home_page.dart' show SongTile;
@@ -273,25 +274,18 @@ class _MinePageState extends State<MinePage> {
                   if (mounted) widget.onOpenBackgroundSettings?.call();
                 },
               ),
+              // v2.9.50：一键离线下载入口已删（用户 11-23 点单「不是让你
+              // 删除一键离线下载了吗」）——整库下载本来就是连接后自动做
+              // 的（_autoDownloadLibrary），不需要手动页。
+              // 崩溃日志（v2.9.50）：界面上直接看，不用翻手机文件
               ListTile(
-                leading: const Icon(Icons.download_for_offline,
-                    color: Color(0xFF26A69A)),
-                title: const Text('一键离线下载'),
-                // v2.9.47：按用户点单简化——进页直接开始全量下载（本地曲库
-                // 全部），不再有"缓存"概念的手动批量管理页
-                subtitle: const Text('把本地曲库全部下载到手机，离线直接听',
+                leading: const Icon(Icons.bug_report, color: Colors.orange),
+                title: const Text('崩溃日志'),
+                subtitle: const Text('App 闪退时自动记录，点开可直接查看/清空',
                     style: TextStyle(fontSize: 12)),
                 onTap: () async {
-                  List<Song> songs;
-                  try {
-                    songs = await widget.client.allSongs();
-                  } catch (_) {
-                    songs = [];
-                  }
-                  if (!mounted) return;
                   await Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) =>
-                          CachePage(client: widget.client, songs: songs)));
+                      builder: (_) => const CrashLogPage()));
                 },
               ),
               const Divider(),
@@ -1067,6 +1061,84 @@ class _RecentDownloadsPageState extends State<RecentDownloadsPage> {
                         ),
                       );
                     },
+                  ),
+                ),
+    );
+  }
+}
+
+/// 崩溃日志页（v2.9.50）：展示 files/crash_log.txt 内容——用户机无 adb，
+/// 闪退堆栈直接在界面上看/复制/清空（用户 11-23 点单「日志你不能保存在
+/// 界面上吗」）。
+class CrashLogPage extends StatefulWidget {
+  const CrashLogPage({super.key});
+
+  @override
+  State<CrashLogPage> createState() => _CrashLogPageState();
+}
+
+class _CrashLogPageState extends State<CrashLogPage> {
+  String? _content;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<File> _logFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/crash_log.txt');
+  }
+
+  Future<void> _load() async {
+    try {
+      final f = await _logFile();
+      if (await f.exists()) {
+        _content = await f.readAsString();
+      } else {
+        _content = '';
+      }
+    } catch (_) {
+      _content = '';
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _clear() async {
+    try {
+      final f = await _logFile();
+      if (await f.exists()) await f.writeAsString('', mode: FileMode.write);
+    } catch (_) {}
+    if (mounted) setState(() => _content = '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = _content;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('崩溃日志'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: '清空',
+            onPressed: content == null || content.isEmpty ? null : _clear,
+          ),
+        ],
+      ),
+      body: content == null
+          ? const Center(child: CircularProgressIndicator())
+          : content.isEmpty
+              ? const Center(
+                  child: Text('暂无崩溃记录',
+                      style: TextStyle(color: Colors.grey)))
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: SelectableText(
+                    content,
+                    style: const TextStyle(
+                        fontSize: 12, fontFamily: 'monospace'),
                   ),
                 ),
     );

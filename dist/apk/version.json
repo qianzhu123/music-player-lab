@@ -1,9 +1,9 @@
 {
-  "versionCode": 71,
-  "versionName": "2.9.49",
-  "apk": "mini-player-v2.9.49.apk",
-  "notes": "唱臂方向终修（+10°/+40° 全反修正）；歌词页改纯列表（删下方歌名歌手与一行歌词，播放页保留）；卡拉OK重影修复；首次点未播过的歌闪退修复（失败换源重试+崩溃日志落盘 crash_log.txt）",
+  "versionCode": 72,
+  "versionName": "2.9.50",
+  "apk": "mini-player-v2.9.50.apk",
+  "notes": "歌词页顶部恢复歌名歌手（下方仅歌词列表）；唱臂重做为连续金属杆（CustomPaint，QQ同款圆头罩）；播放页一行歌词前奏期不消失；删除一键离线下载手动页；新增我的-崩溃日志页（界面上直接看闪退记录）；重试播放路径修复",
   "version": "2.9.49",
   "code": 71,
-  "url": "mini-player-v2.9.49.apk"
+  "url": "mini-player-v2.9.50.apk"
 }
