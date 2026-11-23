@@ -1,3 +1,4 @@
+import 'dart:async' show StreamSubscription;
 import 'dart:math' show pi;
 import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
@@ -148,6 +149,14 @@ class _PlayerFullState extends State<PlayerFull>
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                   color: Colors.grey.shade400, fontSize: 14)),
+                          // v2.9.47 恢复（用户点单：播放页要有一行歌词用来
+                          // 点击进歌词页；歌词页本身有歌词列表就不重复放）
+                          const SizedBox(height: 10),
+                          _MiniLyrics(
+                            client: playerHandlerRef!.client,
+                            handler: playerHandlerRef!,
+                            onTap: _gotoLyrics,
+                          ),
                         ],
                       ),
                     ),
@@ -452,11 +461,110 @@ class _VinylCover extends StatelessWidget {
   }
 }
 
+/// 歌手下方的一行当前句歌词（v2.9.47 恢复，用户点单：播放页要有一行
+/// 歌词用来点击进歌词页；歌词页已有歌词列表不重复放）。单行左对齐，
+/// 白色半透。数据流独立：mediaItem.value 取当前曲 → lyrics 拉行表，
+/// positionStream 二分当前行（与 LyricsView 同算法，轻量复制）。
+class _MiniLyrics extends StatefulWidget {
+  final Subsonic? client;
+  final AudioHandler handler;
+  final VoidCallback onTap;
+  const _MiniLyrics({
+    required this.client,
+    required this.handler,
+    required this.onTap,
+  });
+
+  @override
+  State<_MiniLyrics> createState() => _MiniLyricsState();
+}
+
+class _MiniLyricsState extends State<_MiniLyrics> {
+  List<({int startMs, String text})>? lines; // null = 加载中/无
+  String? _loadedFor;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<asvc.MediaItem?>? _mediaSub;
+  int _curLine = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFor(widget.handler.mediaItem.value);
+    _mediaSub = widget.handler.mediaItem.listen(_loadFor);
+    _posSub = widget.handler.player.positionStream.listen(_onPosition);
+  }
+
+  @override
+  void dispose() {
+    _posSub?.cancel();
+    _mediaSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadFor(asvc.MediaItem? item) async {
+    final id = item?.id;
+    if (id == null || id == _loadedFor) return;
+    _loadedFor = id;
+    List<({int startMs, String text})> result = [];
+    try {
+      if (widget.client != null) result = await widget.client!.lyrics(id);
+    } catch (_) {}
+    if (!mounted || _loadedFor != id) return;
+    setState(() {
+      lines = result;
+      _curLine = -1;
+    });
+    _onPosition(widget.handler.player.position);
+  }
+
+  void _onPosition(Duration pos) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty || !mounted) return;
+    final ms = pos.inMilliseconds;
+    int lo = 0, hi = ls.length - 1, found = -1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (ls[mid].startMs <= ms) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (found != _curLine) setState(() => _curLine = found);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ls = lines;
+    if (ls == null || ls.isEmpty) return const SizedBox.shrink();
+    final cur = (_curLine >= 0 && _curLine < ls.length)
+        ? ls[_curLine].text
+        : '';
+    if (cur.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Text(
+        cur,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.left,
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.75),
+          fontSize: 14,
+        ),
+      ),
+    );
+  }
+}
+
 /// 唱针臂（v2.9.47 QQ 完全同款结构，几何经脚本验算 tmp/arm_geom_v47.py）：
 /// **配重锤（轴心上方圆柱）+ 长直杆 + 末端 S 弯头壳（弯向盘面）+ 针尖**。
 /// 未播放杆垂直、针头壳弯向盘侧悬在盘右下外（针尖距盘心 163.9 > 135 不碰盘）；
-/// 播放整臂绕轴心逆时针摆 10°，针尖落在盘缘外带（距盘心 127.3 =「压在
-/// 黑色边缘」）。杆/头壳离盘心最近 119/125 > 90 绝不压中心图。
+/// 播放整臂绕轴心**顺时针**摆 10°（turns:+10/360），针尖落在盘缘外带
+/// （距盘心 127.3 =「压在黑色边缘」）。杆/头壳离盘心最近 119/125 > 90
+/// 绝不压中心图。⚠️ 首版横条头壳+turns:-10 两处方向都反：播放时摆离盘。
 ///
 /// 容器 160×310 @ left:170, top:-12；轴心 local(138,18) = 全局(308,6)。
 /// 杆长 230（轴心→肘），头壳 60（肘→针尖，与杆轴弯 -40°）。
@@ -467,7 +575,9 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      turns: (playing ? -10 : 0) / 360,
+      // v2.9.47 修正：+10°（顺时针）整臂摆向盘侧，针尖落盘缘（127.3）；
+      // 之前 -10° 摆反方向（针尖离盘 201）。
+      turns: (playing ? 10 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
       alignment: const Alignment(-1 + 2 * 138 / 160, -1 + 2 * 18 / 310),
@@ -560,20 +670,25 @@ class _ToneArm extends StatelessWidget {
                 ),
               ),
             ),
-            // ---- S 弯头壳（肘→针尖，向盘侧弯 40°）：用 Transform.rotate
-            // 把一根 60×8 的头壳条绕肘点旋转 -40°，末端挂针头罩 ----
+            // ---- S 弯头壳（肘→针尖，向盘侧弯 40°）：竖条 8×60 从肘点
+            // 向下伸，绕条顶端（topCenter=肘点）旋转 -40°（条尖甩向盘侧
+            // -x），末端（条底部）挂针头罩。tmp/arm_geom_v47.py 验证：
+            // rest 针尖 local(99.4,294.0)=global(269.4,282.0) 距盘心 163.9
+            // 悬空；播放整臂 +10°（AnimatedRotation turns:+10/360 顺时针
+            // 摆向盘）针尖 global(222.1,271.1) 距盘心 127.3 落盘缘黑带。
+            // ⚠️ 2.9.47 首版曾用横条+错误转角方向：播放时摆离盘（201）。
             Positioned(
-              left: 138 - 0, top: 18 + 230, // 肘点 local(138,248)
+              left: 138 - 4, top: 18 + 230, // 条左上角 local(134,248)
               child: Transform.rotate(
-                angle: -40 * pi / 180, // 弯向盘侧（-x）
-                alignment: Alignment.topLeft,
+                angle: -40 * pi / 180,
+                alignment: Alignment.topCenter, // 绕条顶端=肘点
                 child: Container(
-                  width: 60, height: 8,
+                  width: 8, height: 60,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(4),
                     gradient: const LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
                       colors: [
                         Color(0xFFE6E6EA), Color(0xFFB5B5BB),
                         Color(0xFF84848A),
@@ -582,10 +697,10 @@ class _ToneArm extends StatelessWidget {
                     ),
                   ),
                   child: Align(
-                    alignment: Alignment.centerRight,
+                    alignment: Alignment.bottomCenter,
                     child: Container(
-                      width: 16, height: 15,
-                      margin: const EdgeInsets.only(right: -4, top: 1),
+                      width: 15, height: 16,
+                      margin: const EdgeInsets.only(bottom: -3),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(4),
                         gradient: const LinearGradient(

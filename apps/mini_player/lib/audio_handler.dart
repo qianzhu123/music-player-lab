@@ -232,26 +232,31 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       if (localPath != null) {
         await player.setFilePath(localPath);
+      } else if (_offline()) {
+        // v2.9.47 纯离线（用户定调：离线播放绝不碰网络）：本地没有整曲文件
+        // 时，查 LockCaching 已完整落盘的缓存直接播文件，绝不发起网络请求
+        //（之前 LockCaching 离线仍先走网络 = 「Source error」根因）。
+        // 注意 cacheFile 路径按 URL 哈希——用重拼后的当前地址查。
+        _refreshStreamUrl(song);
+        final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
+            .cacheFile;
+        if (await file.exists()) {
+          await player.setFilePath(file.path);
+        } else {
+          throw Exception('offline-no-audio');
+        }
       } else {
-        // v2.9.47：streamUrl 可能带着旧服务器地址（电脑 IP 换了/换了 WiFi，
+        // 在线：streamUrl 可能带着旧服务器地址（电脑 IP 换了/换了 WiFi，
         // 曲库缓存里存的是当时拼的 URL）——与当前登录 server 主机不一致时
         // 按当前 client 重拼，否则「服务器明明在线却播放出错」。
-        if (client != null &&
-            song.streamUrl.isNotEmpty &&
-            song.streamUrl.contains('stream.view')) {
-          final curHost = Uri.parse(client!.server).host;
-          final urlHost = Uri.tryParse(song.streamUrl)?.host;
-          if (urlHost != null && urlHost != curHost) {
-            song.streamUrl = client!.streamUrlFor(song.id);
-          }
-        }
+        _refreshStreamUrl(song);
         // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
         final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
         try {
           await player.setAudioSource(source);
         } catch (e) {
-          // 网络拉流失败（离线/断连）：查 LockCaching 已完整落盘的缓存文件，
-          // 有就直接播文件——这就是离线重播兜底（v2.9.37 之前离线必炸）
+          // 网络拉流失败（中途断开等）：查 LockCaching 已完整落盘的缓存文件，
+          // 有就直接播文件
           final file = await source.cacheFile;
           if (await file.exists()) {
             await player.setFilePath(file.path);
@@ -326,6 +331,28 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     } catch (_) {}
   }
 
+  /// 是否处于纯离线态：未连接，或 online 标志下的快速探活失败。
+  /// v2.9.47：离线态下播放/歌词等一律不发起网络请求。
+  bool _offline() {
+    final c = client;
+    return c == null || !c.online;
+  }
+
+  /// streamUrl 指向的服务器与当前登录不一致（电脑换 IP）时按当前重拼。
+  void _refreshStreamUrl(Song song) {
+    final c = client;
+    if (c == null ||
+        song.streamUrl.isEmpty ||
+        !song.streamUrl.contains('stream.view')) {
+      return;
+    }
+    final curHost = Uri.parse(c.server).host;
+    final urlHost = Uri.tryParse(song.streamUrl)?.host;
+    if (urlHost != null && urlHost != curHost) {
+      song.streamUrl = c.streamUrlFor(song.id);
+    }
+  }
+
   /// 播放失败原因归类（v2.9.36）：此前一律报「无本地缓存且连不上服务器」，
   /// 但本地歌单的歌在连接正常时也可能失败（流中断/解码器错误），
   /// 误导用户去查连接。按异常与本地状态区分。
@@ -335,15 +362,16 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     final raw = e.toString();
     final msg = raw.toLowerCase();
     if (hasLocal) return '本地文件读取失败';
+    if (msg.contains('offline-no-audio')) {
+      return '这首歌还没有下载到手机；联网后到「我的-一键离线下载」整库下载即可离线听';
+    }
     if (msg.contains('socketexception') ||
         msg.contains('connection') ||
         msg.contains('timed out') ||
         msg.contains('timeout') ||
         msg.contains('connectionrefused') ||
         msg.contains('networkunreachable')) {
-      // v2.9.46：离线点未缓存的歌，文案讲清楚原因和出路（这首歌手机上
-      // 没有音频文件），不再只说「连不上服务器」让用户莫名其妙
-      return '本机无缓存且当前离线；联网后播放一次即自动缓存，或到「一键离线下载」批量缓存';
+      return '本机无缓存且当前离线；联网后到「我的-一键离线下载」整库下载即可离线听';
     }
     if (msg.contains('404') || msg.contains('format')) return '音源不可用（404）';
     // v2.9.47：明文带上原始错误码/类型，用户报障时能对上号
@@ -453,21 +481,12 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
           await player.seek(Duration(milliseconds: posMs));
         }
       } else {
-        // v2.9.47：恢复队列里的 streamUrl 可能带旧服务器地址（换 IP 后
-        // 播放必炸），按当前 client 重拼（与 _playAt 同口径）
-        if (client != null &&
-            song.streamUrl.isNotEmpty &&
-            song.streamUrl.contains('stream.view')) {
-          final curHost = Uri.parse(client!.server).host;
-          final urlHost = Uri.tryParse(song.streamUrl)?.host;
-          if (urlHost != null && urlHost != curHost) {
-            song.streamUrl = client!.streamUrlFor(song.id);
-          }
-        }
+        // 恢复队列里的 streamUrl 可能带旧服务器地址（换 IP 后播放必炸），
+        // 按当前 client 重拼（与 _playAt 同口径）。只用已落盘的缓存文件
+        //（绝不联网拉全量——恢复态保持离线安全）；缓存不存在静默走展示态
+        _refreshStreamUrl(song);
         try {
           final cached = LockCachingAudioSource(Uri.parse(song.streamUrl));
-          // 只用已落盘的缓存文件（不联网拉全量——resumed 才真播）；
-          // 缓存不存在（file.exists false）静默走展示态
           final file = await cached.cacheFile;
           if (await file.exists()) {
             final dur = await player.setFilePath(file.path);

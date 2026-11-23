@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import 'audio_handler.dart';
 import 'cover_store.dart';
 import 'delete_queue.dart';
+import 'offline_store.dart';
 import 'background_store.dart';
 import 'play_stats.dart';
 import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
@@ -335,8 +336,43 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         c.allSongs().then((songs) {
           // ignore: discarded_futures
           CoverStore.prefetchAll(songs, c).then((_) {}, onError: (_) {});
+          // v2.9.47：冷启动回连成功同样后台整库下载（静默）
+          _autoDownloadLibrary(c, songs);
         }, onError: (_) {});
       }
+    }
+  }
+
+  /// 连接成功后自动把本地曲库全部下载到手机（v2.9.47 用户点单：
+  /// 「下载的时候理应将全部展示的内容下载，而不是需要点击播放再重新
+  /// 获取」——离线的意义在于内容整个在本地）。串行逐首、跳过已有，
+  /// 进度走全局横幅；失败静默（下一轮连接再补）。防并发：一次只跑一轮。
+  static bool _libraryDlRunning = false;
+  static Future<void> _autoDownloadLibrary(Subsonic c, List<Song> songs) async {
+    if (_libraryDlRunning || songs.isEmpty) return;
+    _libraryDlRunning = true;
+    try {
+      final cached = await OfflineStore.cachedIds();
+      final todo = songs.where((s) => !cached.contains(s.id)).toList();
+      if (todo.isEmpty) return;
+      final total = todo.length;
+      int done = 0, failed = 0;
+      for (final s in todo) {
+        done++;
+        ProgressHub.instance
+            .setCache(done: done, total: total, title: s.title);
+        final r = await OfflineStore.downloadAll([s], (_, __, ___) {});
+        if (r != 0) failed++;
+      }
+      ProgressHub.instance.endCache();
+      // 下载完通知曲库缓存刷新（下一次 allSongs 走网络时自然更新）
+      if (failed > 0) {
+        debugPrint('autoDownloadLibrary: $failed/$total failed');
+      }
+    } catch (_) {
+      ProgressHub.instance.endCache();
+    } finally {
+      _libraryDlRunning = false;
     }
   }
 
@@ -368,14 +404,12 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       }, onError: (_) {});
       // v2.9.46：连接成功后后台预取全库封面进本地（离线封面完整可见，
       // 用户点单「本地曲库的都应该离线可播/可见」）。失败静默。
+      // v2.9.47：顺带后台整库下载（用户点单：连接即全量下载，不靠播放触发）
       // ignore: discarded_futures
       c.allSongs().then((songs) {
         // ignore: discarded_futures
-        CoverStore.prefetchAll(songs, c).then((n) {
-          if (n > 0 && mounted) {
-            // 静默补一次全局封面缓存刷新（列表 rebuild 即可见）
-          }
-        }, onError: (_) {});
+        CoverStore.prefetchAll(songs, c).then((_) {}, onError: (_) {});
+        _autoDownloadLibrary(c, songs);
       }, onError: (_) {});
       // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
       // （fire-and-forget：失败静默，本地数据不受影响）
