@@ -41,8 +41,9 @@ Lossless sources all require an account (VIP). VIP is only needed **at download 
 ## Usage
 
 ```bash
-python tools/ingest.py search "周深 大鱼" --source migu
-python tools/ingest.py download "周深 大鱼" --out D:/Music
+# 2026-11-23: bare "python" hits the MS Store stub; use the tools uv venv absolute path
+D:\tools\Dev\Runtime\uvenvs\tools\Scripts\python.exe tools/ingest.py search "周深 大鱼" --source migu
+D:\tools\Dev\Runtime\uvenvs\tools\Scripts\python.exe tools/ingest.py download "周深 大鱼" --out D:/Music
 ```
 
 ## Docs
