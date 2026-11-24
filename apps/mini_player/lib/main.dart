@@ -209,10 +209,18 @@ ThemeData _baseTheme(Brightness brightness) {
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),
-    bottomSheetTheme: const BottomSheetThemeData(
-      shape: RoundedRectangleBorder(
+    bottomSheetTheme: BottomSheetThemeData(
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
+      // v2.9.54 底部弹层统一美化：顶部拖动柄 + 弹层底色（随明暗主题取
+      // surfaceContainer 而非写死色，浅色模式不扎眼）
+      showDragHandle: true,
+      dragHandleColor: colorScheme.onSurface.withValues(alpha: 0.27),
+      dragHandleSize: const Size(36, 4),
+      backgroundColor: brightness == Brightness.dark
+          ? const Color(0xFF1E1E24)
+          : colorScheme.surfaceContainerHighest.withValues(alpha: 0.98),
     ),
   );
 }

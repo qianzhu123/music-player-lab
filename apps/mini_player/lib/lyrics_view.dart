@@ -55,6 +55,13 @@ class _LyricsViewState extends State<LyricsView> {
   // 时凭空出现加粗行+时间胶囊（用户点单 bug）。
   bool _browsing = false;
 
+  /// v2.9.54 歌词同步校准：LRC 行首时间戳普遍比实际人声**晚**
+  /// 0.5~1.5s（各源抓取的通病——声音唱到这句中段，时间戳才到）。
+  /// 全局负偏移：比对时把播放位置提前 [kLyricsLeadMs]。
+  /// 凭实测「唱到难过了加粗还在挥、整行切换晚两字」取 800ms；
+  /// 再偏差可按歌微调（无字级时间戳的 LRC 格式上限，非 bug）。
+  static const int kLyricsLeadMs = 800;
+
   @override
   void initState() {
     super.initState();
@@ -69,7 +76,17 @@ class _LyricsViewState extends State<LyricsView> {
     // 永不取消，页面销毁后事件仍打到旧 State（配合 mounted 闸双保险，
     // 闪退根因修复）。
     _mediaSub = widget.handler.mediaItem.listen(_onMediaChanged);
-    _posSub = widget.handler.player.positionStream.listen(_onPosition);
+    // v2.9.54：默认 positionStream 对 3-5 分钟的歌每 ~200ms 才发一次
+    //（800 步钳制 maxPeriod 200ms）——行切换/卡拉OK整体滞后半拍
+    //（用户 11-24 点单「唱到难过了加粗还在挥」的延迟成分之一）。
+    // 歌词页自建 50ms 粒度位置流（minPeriod 20ms），页面销毁即停。
+    _posSub = widget.handler.player
+        .createPositionStream(
+          steps: 800,
+          minPeriod: const Duration(milliseconds: 20),
+          maxPeriod: const Duration(milliseconds: 50),
+        )
+        .listen(_onPosition);
     _scroll.addListener(_onScroll);
   }
 
@@ -168,11 +185,13 @@ class _LyricsViewState extends State<LyricsView> {
   }
 
   /// 二分查找当前时间所在行（最后一个 start <= pos 的行）。
+  /// v2.9.54：行查找与卡拉OK插值都用**提前 kLyricsLeadMs 的比对位置**
+  /// （LRC 行首时间戳普遍晚于实际人声，见字段注释）。
   void _onPosition(Duration pos) {
     _lastPos = pos;
     final ls = lines;
     if (ls == null || ls.isEmpty || !mounted) return;
-    final ms = pos.inMilliseconds;
+    final ms = pos.inMilliseconds - kLyricsLeadMs;
     int lo = 0, hi = ls.length - 1, found = -1;
     while (lo <= hi) {
       final mid = (lo + hi) >> 1;
@@ -277,13 +296,15 @@ class _LyricsViewState extends State<LyricsView> {
   }
 
   /// 当前行字级进度 0.0~1.0（线性插值：行内均匀推进）。
+  /// v2.9.54：与行查找同用提前 kLyricsLeadMs 的比对位置——填充和
+  /// 行切换必须一致，否则切换早了、填充还慢半拍。
   double get _karaokeFrac {
     final ls = lines;
     if (ls == null || _curLine < 0 || _curLine >= ls.length) return 0;
     final line = ls[_curLine];
     final durMs = _lineDur(_curLine).inMilliseconds;
     if (durMs <= 0) return 1;
-    final into = _lastPos.inMilliseconds - line.startMs;
+    final into = _lastPos.inMilliseconds - kLyricsLeadMs - line.startMs;
     return (into / durMs).clamp(0.0, 1.0);
   }
 

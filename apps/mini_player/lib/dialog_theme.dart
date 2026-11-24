@@ -70,6 +70,8 @@ class AppDialogShell extends StatelessWidget {
 }
 
 /// 统一按钮组：取消（tonal 胶囊）+ 确认（filled 胶囊，danger 时红色）。
+/// v2.9.54 修正：actions 走 AlertDialog 原生 actions 槽（壳里已带
+/// actionsPadding/右对齐），这里只返回按钮列表。
 List<Widget> dialogActions(
   BuildContext ctx, {
   required VoidCallback onCancel,
