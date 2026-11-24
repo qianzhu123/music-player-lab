@@ -907,7 +907,6 @@ class _BindSheetState extends State<_BindSheet> {
       context,
       title: '$name已绑定',
       content: '当前账号已登录。重新登录会覆盖绑定（换账号用），要继续吗？',
-      icon: Icons.sync,
       confirmText: '重新登录',
     ).then((go) {
       if (go == true && mounted) {

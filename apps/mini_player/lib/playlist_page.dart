@@ -315,7 +315,6 @@ class _PlaylistListPageState extends State<PlaylistListPage> {
                             context,
                             title: '删除歌单？',
                             content: '「${p.name}」将被删除（歌曲本身不受影响）',
-                            icon: Icons.delete_outline,
                             confirmText: '删除',
                             danger: true,
                           );

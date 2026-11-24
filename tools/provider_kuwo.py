@@ -50,18 +50,26 @@ def kuwo_search(kw: str, limit: int = 10) -> list[dict]:
         if not rid:
             continue
         minfo = it.get("N_MINFO") or ""
+        # album art (v2.9.34): r.s gives a CDN-relative path; empty on many
+        # rows -> app falls back to artist pic, then icon.
+        # v2.9.55 fix: web_albumpic_short already includes a size segment
+        # ("120/s4s16/..."), so prefixing "/300/" doubled it -> CDN 404.
+        # Strip the leading size segment and build the URL ourselves;
+        # https img2 is app-safe (cleartext-free, verified 200).
+        _ap = it.get("web_albumpic_short") or ""
+        _appic = ("https://img2.kuwo.cn/star/albumcover/300/"
+                  + re.sub(r"^\d+/", "", _ap)) if _ap else ""
+        _hp = it.get("web_artistpic_short") or ""
+        _hppic = ("https://img2.kuwo.cn/star/starheads/120/"
+                  + re.sub(r"^\d+/", "", _hp)) if _hp else ""
         out.append({
             "provider": "kuwo",
             "id": str(rid),
             "title": re.sub(r"<[^>]+>", "", it.get("SONGNAME") or it.get("NAME") or ""),
             "artist": re.sub(r"<[^>]+>", "", it.get("ARTIST") or ""),
             "album": re.sub(r"<[^>]+>", "", it.get("ALBUMNAME") or it.get("ALBUM") or ""),
-            # album art (v2.9.34): r.s gives a CDN-relative path; empty on
-            # many rows -> app falls back to artist pic, then icon
-            "pic": ("http://img1.kuwo.cn/star/albumcover/300/" + it["web_albumpic_short"])
-                   if it.get("web_albumpic_short") else "",
-            "artist_pic": ("http://img1.kuwo.cn/star/starheads/120/" + it["web_artistpic_short"])
-                          if it.get("web_artistpic_short") else "",
+            "pic": _appic,
+            "artist_pic": _hppic,
             "fee": 0,
             "hasSQ": "bitrate:2000" in minfo or "bitrate:999" in minfo,
             "duration": int(it.get("DURATION") or 0) or None,  # seconds

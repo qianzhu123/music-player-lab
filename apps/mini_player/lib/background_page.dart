@@ -72,7 +72,6 @@ class _BackgroundPageState extends State<BackgroundPage> {
       context,
       title: '删除这张背景？',
       content: '将从手机删除该图片，不可恢复。',
-      icon: Icons.delete_outline,
       confirmText: '删除',
       danger: true,
     );

@@ -39,60 +39,33 @@ class _SearchResult {
       {this.pic = '', this.artistPic = '', this.installed = false});
 }
 
-/// 结果行封面（v2.9.34）：专辑图 > 歌手图 > 源色唱片图标；
-/// 右下角小角标标音源缩写（多源同名结果一眼可辨）。
+/// 结果行封面（v2.9.34）：专辑图 > 歌手图 > 唱片图标。
+/// v2.9.55：去掉右下角音源缩写角标（用户点单「不再按照源头分类」，
+/// 结果统一以歌呈现，不标来源）。
 class _ResultCover extends StatelessWidget {
   final _SearchResult r;
   const _ResultCover({required this.r});
 
-  static const _short = {
-    'migu': '咪', 'netease': '网', 'eapi': '网', 'kuwo': '酷',
-    'jay': 'J', 'gdstudio': 'G',
-  };
-
   @override
   Widget build(BuildContext context) {
     final url = r.pic.isNotEmpty ? r.pic : r.artistPic;
-    final badge = _short[r.provider] ?? '?';
-    return Stack(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: url.isNotEmpty
-              ? CachedNetworkImage(
-                  imageUrl: url,
-                  width: 48, height: 48, fit: BoxFit.cover,
-                  errorWidget: (_, __, ___) => Container(
-                    width: 48, height: 48,
-                    color: _SearchDownloadPageState._providerColor(r.provider)
-                        .withValues(alpha: 0.15),
-                    child: Icon(Icons.album,
-                        size: 30,
-                        color: _SearchDownloadPageState._providerColor(r.provider)),
-                  ),
-                )
-              : Container(
-                  width: 48, height: 48,
-                  color: _SearchDownloadPageState._providerColor(r.provider)
-                      .withValues(alpha: 0.15),
-                  child: Icon(Icons.album,
-                      size: 30,
-                      color: _SearchDownloadPageState._providerColor(r.provider)),
-                ),
-        ),
-        Positioned(
-          right: 0, bottom: 0,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(4),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: url.isNotEmpty
+          ? CachedNetworkImage(
+              imageUrl: url,
+              width: 48, height: 48, fit: BoxFit.cover,
+              errorWidget: (_, __, ___) => Container(
+                width: 48, height: 48,
+                color: Colors.grey.shade800,
+                child: const Icon(Icons.album, size: 30, color: Colors.grey),
+              ),
+            )
+          : Container(
+              width: 48, height: 48,
+              color: Colors.grey.shade800,
+              child: const Icon(Icons.album, size: 30, color: Colors.grey),
             ),
-            child: Text(badge,
-                style: const TextStyle(fontSize: 8, color: Colors.white)),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -360,16 +333,6 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     return ' · ${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}';
   }
 
-  /// 各源音源色（v2.9.34）：无图时唱片图标的着色 + 图片加载失败角标
-  static Color _providerColor(String p) => switch (p) {
-        'migu' => Colors.teal,
-        'netease' => Colors.redAccent,
-        'eapi' => Colors.red.shade300,
-        'kuwo' => const Color(0xFFFFA000),
-        'jay' => const Color(0xFF7C4DFF),
-        _ => Colors.blueGrey,
-      };
-
   Future<void> _download(_SearchResult r) async {
     final jobKey = '${r.provider}:${r.id}';
     // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
@@ -528,11 +491,11 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                       itemBuilder: (context, i) {
                         final r = results![i];
                         final state = jobs['${r.provider}:${r.id}'] ?? jobs['${r.title} - ${r.artist}'];
+                        // v2.9.55：热度徽标去掉按源区分的文案（不再按源头
+                        // 分类）——统一「热度N」，≥95 标「正版原曲」
                         final hotBadge = r.hot == null
                             ? ''
-                            : (r.provider == 'netease'
-                                ? (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}')
-                                : ' · 播放${r.hot}');
+                            : (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}');
                         final pr = progress['${r.provider}:${r.id}'];
                         // 对号态（v2.9.52 修正）：以**服务端曲库匹配**
                         // （r.installed）为准——删除过的歌重搜时 installed
@@ -644,16 +607,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                                       height: 1.35,
                                       color: Colors.grey.shade500)),
                               TextSpan(
+                                  // v2.9.55：副标题去掉源名（不再按源头分类）
                                   text: [
                                     if (hotBadge.isNotEmpty) hotBadge.substring(3),
                                     if (_durText(r.duration).isNotEmpty) _durText(r.duration).substring(3),
-                                    r.provider,
                                   ].join(' · '),
                                   style: TextStyle(
                                       fontSize: 11,
                                       height: 1.35,
                                       // 正版原曲绿字醒目；其余灰
-                                      color: r.provider == 'netease' && (r.hot ?? 0) >= 95
+                                      color: (r.hot ?? 0) >= 95
                                           ? Colors.green.shade700
                                           : Colors.grey.shade500)),
                             ]),

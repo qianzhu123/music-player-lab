@@ -1,20 +1,18 @@
 import 'package:flutter/material.dart';
 
-import 'dialog_theme.dart';
-
 /// 统一确认弹窗（v2.9.29）：替代裸 AlertDialog。
 /// - 遮罩可点关闭（barrierDismissible）+ Esc/返回关闭
-/// - v2.9.53：换用 AppDialogShell（图标徽章 + 圆角 24 + 胶囊按钮），
-///   与全 app 弹窗同一套视觉语言
-/// - v2.9.54 热修回归：v2.9.53 换壳时漏传 actions = 弹窗没有按钮
-///   （删除等操作卡死），恢复按钮组
+/// - v2.9.55 简化：确认弹窗回归极简——去掉图标徽章等装饰，只留
+///   标题 + 内容 + 按钮（v2.9.53 的 AppDialogShell 徽章壳用在纯确认
+///   场景显得过量杂乱，用户点单）。AppDialogShell 保留给二维码/登录/
+///   更新等富内容弹窗（更新弹窗用户已认可）。
+/// - v2.9.54 热修回归：换壳时漏传 actions = 弹窗没有按钮（删除等操作
+///   卡死）。此处按钮直接写在 AlertDialog.actions，不再有此坑。
 /// 返回 true=确认，false/null=取消。
 Future<bool> showConfirmDialog(
   BuildContext context, {
   required String title,
   String? content,
-  IconData icon = Icons.help_outline,
-  Color? iconColor,
   String confirmText = '确定',
   String cancelText = '取消',
   bool danger = false, // 危险操作（删除等）：确认钮红色
@@ -23,16 +21,21 @@ Future<bool> showConfirmDialog(
   final res = await showDialog<bool>(
     context: context,
     barrierDismissible: true,
-    builder: (ctx) => AppDialogShell(
-      icon: icon,
-      iconColor: danger ? cs.error : iconColor,
-      title: title,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: cs.surface,
+      elevation: 12,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      title: Text(title,
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
       content: content == null
           ? null
           : Text(content,
-              style: TextStyle(fontSize: 14, height: 1.5, color: cs.onSurfaceVariant)),
-      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
-      // v2.9.54：按钮组必须显式传给壳（壳不会替你生成）
+              style: TextStyle(
+                  fontSize: 14, height: 1.5, color: cs.onSurfaceVariant)),
+      actionsAlignment: MainAxisAlignment.end,
       actions: [
         TextButton(
           style: TextButton.styleFrom(
