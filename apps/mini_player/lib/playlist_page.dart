@@ -42,6 +42,12 @@ Future<String?> _askName(
         onSubmitted: (v) => Navigator.pop(ctx, v),
       ),
       contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+      actions: dialogActions(
+        ctx,
+        onCancel: () => Navigator.pop(ctx),
+        onConfirm: () => Navigator.pop(ctx, ctrl.text),
+        confirmText: confirmText,
+      ),
     ),
   );
 }

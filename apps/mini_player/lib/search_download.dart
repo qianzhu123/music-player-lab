@@ -631,15 +631,35 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                           title: Text(r.title,
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 14)),
-                          subtitle: Text(
-                              '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}$hotBadge${_durText(r.duration)} · ${r.provider}',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  // 正版原曲绿字醒目；其余灰
-                                  color: r.provider == 'netease' && (r.hot ?? 0) >= 95
-                                      ? Colors.green.shade700
-                                      : Colors.grey.shade500)),
+                          // v2.9.54：副标题拆两行——原单行「歌手·专辑·VIP·
+                          // 播放xx·时长·源」在专辑名长时把播放次数挤进
+                          // 省略号看不见（用户点单）。第一行 歌手·专辑，
+                          // 第二行 热度/播放·时长·源，两行各自省略。
+                          subtitle: Text.rich(
+                            TextSpan(children: [
+                              TextSpan(
+                                  text: '${r.artist} · ${r.album}${r.vip ? " · VIP" : ""}\n',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.35,
+                                      color: Colors.grey.shade500)),
+                              TextSpan(
+                                  text: [
+                                    if (hotBadge.isNotEmpty) hotBadge.substring(3),
+                                    if (_durText(r.duration).isNotEmpty) _durText(r.duration).substring(3),
+                                    r.provider,
+                                  ].join(' · '),
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.35,
+                                      // 正版原曲绿字醒目；其余灰
+                                      color: r.provider == 'netease' && (r.hot ?? 0) >= 95
+                                          ? Colors.green.shade700
+                                          : Colors.grey.shade500)),
+                            ]),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           trailing: trailing,
                         );
                       },
