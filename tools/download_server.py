@@ -42,6 +42,8 @@ ORDER_FILE = ROOT / "temp" / "server_order.json"
 _jobs: dict[str, dict] = {}
 _job_done_at: dict[str, float] = {}
 _lock = threading.Lock()
+# v2.9.55: gd pic_id -> resolved netease CDN URL cache (search-path backfill)
+_gd_pic_cache: dict[str, str] = {}
 
 
 def _lan_ip() -> str:
@@ -1335,7 +1337,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "kw required"})
                 return
             out = []
-            for source in ("jay", "kuwo", "eapi", "migu", "netease", "gdstudio"):
+            for source in ("jay", "kuwo", "eapi", "migu", "netease", "gdstudio", "qq"):
                 try:
                     if source == "jay":
                         results = provider_jay.jay_search(kw, 8)
@@ -1343,6 +1345,13 @@ class Handler(BaseHTTPRequestHandler):
                         if not results and "周杰伦" in kw:
                             results = provider_jay.jay_search(
                                 kw.replace("周杰伦", "").strip(), 8)
+                    elif source == "qq":
+                        # v2.9.55: QQ Music sign-free search as metadata layer
+                        # (covers via albummid are the most reliable of all
+                        # sources). provider_qq is search-only; downloads for
+                        # qq rows route through gdstudio in /download.
+                        from provider_qq import qq_search
+                        results = qq_search(kw, 8)
                     else:
                         results = ingest.PROVIDERS[source]["search"](kw, 8)
                 except Exception as e:
@@ -1353,6 +1362,32 @@ class Handler(BaseHTTPRequestHandler):
                         k for k, v in _jobs.items() if v["state"] != "failed"}
                     r["_score"] = _quality_score(kw, r)
                     out.append(r)
+            # v2.9.55: gdstudio rows ship pic_id only (per-row pic API is
+            # ~0.6s). Response uses the sync cache immediately; a daemon
+            # thread resolves the first 4 missing ids into the cache so the
+            # NEXT search shows real covers. (Filling the row dicts directly
+            # is pointless — they are serialized before the thread lands.)
+            _gd_ids = [(r, r.get("pic_id")) for r in out
+                       if r.get("provider") == "gdstudio" and not r.get("pic")
+                       and r.get("pic_id")]
+            if _gd_ids:
+                for r, pid in _gd_ids:
+                    if pid in _gd_pic_cache:
+                        r["pic"] = _gd_pic_cache[pid]
+                _todo = [pid for r, pid in _gd_ids
+                         if pid not in _gd_pic_cache][:4]
+                if _todo:
+                    def _resolve_gd_pics(ids):
+                        from provider_gd import _gd_pic
+                        for pid in ids:
+                            try:
+                                u = _gd_pic(pid)
+                                if u:
+                                    _gd_pic_cache[pid] = u
+                            except Exception:
+                                pass
+                    threading.Thread(target=_resolve_gd_pics, args=(_todo,),
+                                     daemon=True).start()
             # 正版优先排序：评分高的在前（盗版/翻唱/伴奏沉底）
             out.sort(key=lambda r: r["_score"], reverse=True)
             for r in out:

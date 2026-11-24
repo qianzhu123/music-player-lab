@@ -370,7 +370,6 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
           ? '全部歌曲都已在本地或已缓存，将只预取歌词（${libSongs.length} 首）。'
           : '未缓存 ${pending.length} 首将下载到手机；已在曲库的 ${libSongs.length} 首'
               '预取歌词。完成后断网也能播放整张歌单、查看歌词。',
-      icon: Icons.download_for_offline,
       confirmText: '开始离线',
     );
     if (ok != true || !mounted) return;

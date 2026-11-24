@@ -793,7 +793,6 @@ class _LibraryPageState extends State<LibraryPage> {
                             context,
                             title: '删除这首歌？',
                             content: '「${song.title}」将移入回收站，30 天内可在「我的」中恢复。',
-                            icon: Icons.delete_outline,
                             confirmText: '删除',
                             danger: true,
                           );
