@@ -10,6 +10,7 @@ import 'audio_handler.dart';
 import 'background_page.dart';
 import 'confirm_dialog.dart';
 import 'custom_audio_page.dart';
+import 'dialog_theme.dart';
 import 'home_page.dart' show SongTile;
 import 'list_store.dart';
 import 'play_stats.dart';
@@ -641,8 +642,19 @@ class _QrBindDialogState extends State<_QrBindDialog> {
   @override
   Widget build(BuildContext context) {
     final name = widget.platform == 'netease' ? '网易云音乐' : 'QQ 音乐';
-    return AlertDialog(
-      title: Text('绑定$name'),
+    return AppDialogShell(
+      icon: Icons.qr_code_2,
+      title: '绑定$name',
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
       content: SizedBox(
         width: 260,
         child: Column(
@@ -653,7 +665,7 @@ class _QrBindDialogState extends State<_QrBindDialog> {
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: Image.memory(qrPng!, width: 200, height: 200),
               )
@@ -683,12 +695,6 @@ class _QrBindDialogState extends State<_QrBindDialog> {
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
-        ),
-      ],
     );
   }
 }
@@ -776,8 +782,9 @@ class _QqPhoneLoginDialogState extends State<_QqPhoneLoginDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('QQ 音乐登录'),
+    return AppDialogShell(
+      icon: Icons.phone_iphone,
+      title: 'QQ 音乐登录',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -807,6 +814,9 @@ class _QqPhoneLoginDialogState extends State<_QqPhoneLoginDialog> {
               ),
               const SizedBox(width: 8),
               OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  shape: const StadiumBorder(),
+                ),
                 onPressed: sending ? null : _sendCode,
                 child: Text(sending ? '…' : '发验证码'),
               ),
@@ -819,10 +829,18 @@ class _QqPhoneLoginDialogState extends State<_QqPhoneLoginDialog> {
       ),
       actions: [
         TextButton(
+          style: TextButton.styleFrom(
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          ),
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('关闭'),
         ),
         FilledButton(
+          style: FilledButton.styleFrom(
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          ),
           onPressed: (loggingIn || !codeSent) ? null : _login,
           child: Text(loggingIn ? '登录中…' : '登录'),
         ),

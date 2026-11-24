@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'dialog_theme.dart';
+
 /// 统一确认弹窗（v2.9.29）：替代裸 AlertDialog。
 /// - 遮罩可点关闭（barrierDismissible）+ Esc/返回关闭
-/// - 图标 + 圆角 20 + 无分隔线标题区，风格与全局主题一致
+/// - v2.9.53：换用 AppDialogShell（图标徽章 + 圆角 24 + 胶囊按钮），
+///   与全 app 弹窗同一套视觉语言
 /// 返回 true=确认，false/null=取消。
 Future<bool> showConfirmDialog(
   BuildContext context, {
@@ -18,27 +21,15 @@ Future<bool> showConfirmDialog(
   final res = await showDialog<bool>(
     context: context,
     barrierDismissible: true,
-    builder: (ctx) => AlertDialog(
-      icon: Icon(icon, size: 32, color: iconColor ?? (danger ? cs.error : cs.primary)),
-      title: Text(title, style: const TextStyle(fontSize: 18)),
+    builder: (ctx) => AppDialogShell(
+      icon: icon,
+      iconColor: danger ? cs.error : iconColor,
+      title: title,
       content: content == null
           ? null
           : Text(content,
-              style: TextStyle(fontSize: 14, color: cs.onSurfaceVariant)),
-      actionsAlignment: MainAxisAlignment.end,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(false),
-          child: Text(cancelText),
-        ),
-        FilledButton(
-          style: danger
-              ? FilledButton.styleFrom(backgroundColor: cs.error)
-              : null,
-          onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(confirmText),
-        ),
-      ],
+              style: TextStyle(fontSize: 14, height: 1.5, color: cs.onSurfaceVariant)),
+      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
     ),
   );
   return res == true;

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'audio_handler.dart';
+import 'dialog_theme.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
@@ -384,25 +385,67 @@ class _CustomAudioPageState extends State<CustomAudioPage>
     }
     final picked = await showDialog<Song>(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('选择歌曲'),
-        children: [
-          SizedBox(
-            width: double.maxFinite,
-            height: 400,
-            child: ListView.builder(
-              itemCount: songs.length,
-              itemBuilder: (ctx, i) => ListTile(
-                dense: true,
-                title: Text(songs[i].title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(songs[i].artist,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                onTap: () => Navigator.pop(ctx, songs[i]),
+      builder: (ctx) => Dialog(
+        backgroundColor: Theme.of(ctx).colorScheme.surface,
+        elevation: 12,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340, maxHeight: 480),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Theme.of(ctx)
+                                .colorScheme
+                                .primary
+                                .withValues(alpha: 0.18),
+                            Theme.of(ctx)
+                                .colorScheme
+                                .primary
+                                .withValues(alpha: 0.06),
+                          ],
+                        ),
+                      ),
+                      child: Icon(Icons.music_note,
+                          size: 21, color: Theme.of(ctx).colorScheme.primary),
+                    ),
+                    const SizedBox(width: 12),
+                    const Text('选择歌曲',
+                        style: TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.bold)),
+                  ],
+                ),
               ),
-            ),
+              const Divider(height: 1),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: songs.length,
+                  itemBuilder: (ctx, i) => ListTile(
+                    dense: true,
+                    title: Text(songs[i].title,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(songs[i].artist,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onTap: () => Navigator.pop(ctx, songs[i]),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
     if (picked != null) {

@@ -317,7 +317,14 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   void _showPlayError() {
     final msg = widget.handler.playError.value;
     if (msg == null || !mounted) return;
-    showAppToast(context, msg);
+    // v2.9.53：播放失败 toast 带「重试」按钮（5s 窗口内可一键重试当前曲，
+    // 不用回列表重新点）。「Source error」多为拉流瞬断，重试即恢复。
+    showAppToast(
+      context,
+      msg,
+      actionLabel: '重试',
+      onAction: () => widget.handler.retryCurrent(),
+    );
     widget.handler.playError.value = null;
   }
 
