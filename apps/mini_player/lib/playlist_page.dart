@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'audio_handler.dart';
 import 'confirm_dialog.dart';
+import 'dialog_theme.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'playlist_store.dart';
@@ -16,6 +17,32 @@ Future<void> showAddToPlaylist(
   return showModalBottomSheet(
     context: context,
     builder: (ctx) => _AddSheet(client: client, handler: handler, songIds: [songId]),
+  );
+}
+
+/// 新建/输入名称弹窗（v2.9.53 美化：AppDialogShell + 胶囊按钮）。
+/// 返回输入文本；取消返回 null。
+Future<String?> _askName(
+  BuildContext context, {
+  required String title,
+  required String hint,
+  required String confirmText,
+  required IconData icon,
+}) {
+  final ctrl = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AppDialogShell(
+      icon: icon,
+      title: title,
+      content: TextField(
+        controller: ctrl,
+        autofocus: true,
+        decoration: InputDecoration(hintText: hint),
+        onSubmitted: (v) => Navigator.pop(ctx, v),
+      ),
+      contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+    ),
   );
 }
 
@@ -71,18 +98,12 @@ class _AddSheetState extends State<_AddSheet> {
   }
 
   Future<void> _newPlaylist() async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('新建歌单'),
-        content: TextField(controller: ctrl, autofocus: true,
-            decoration: const InputDecoration(hintText: '歌单名称')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('创建')),
-        ],
-      ),
+    final name = await _askName(
+      context,
+      title: '新建歌单',
+      hint: '歌单名称',
+      confirmText: '创建',
+      icon: Icons.queue_music,
     );
     if (name == null || name.trim().isEmpty) return;
     final pl = await PlaylistStore.create(name);
@@ -223,18 +244,12 @@ class _PlaylistListPageState extends State<PlaylistListPage> {
   }
 
   Future<void> _create() async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('新建歌单'),
-        content: TextField(controller: ctrl, autofocus: true,
-            decoration: const InputDecoration(hintText: '歌单名称')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('创建')),
-        ],
-      ),
+    final name = await _askName(
+      context,
+      title: '新建歌单',
+      hint: '歌单名称',
+      confirmText: '创建',
+      icon: Icons.queue_music,
     );
     if (name != null && name.trim().isNotEmpty) {
       await PlaylistStore.create(name);

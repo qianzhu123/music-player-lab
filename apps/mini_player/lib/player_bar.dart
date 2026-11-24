@@ -453,8 +453,9 @@ class _VinylCover extends StatelessWidget {
                 ),
                 // ---- 唱针臂（v2.9.47 QQ 完全同款：配重锤+长杆+S 弯头壳）。
                 // 容器 160×310 @ left:170,top:-12；未播放针尖悬在盘右下外
-                // （距盘心 163.9），播放整臂摆 10° 针尖落盘缘黑带（127.3）。
-                // 几何验算 tmp/arm_geom_v47.py。
+                // （距盘心 179.7），播放整臂摆 17.5° 针尖落盘缘黑带（117）。
+                // 几何验算 tmp/arm_geom_v53.py（v2.9.52 的 13° 坐标系混用
+                // 算错，实机验证仍在盘外）。
                 Positioned(
                   left: 170,
                   top: -12,
@@ -580,12 +581,15 @@ class _MiniLyricsState extends State<_MiniLyrics> {
 /// 唱针臂（v2.9.52 修正摆角，QQ 参考图同款**一根连续金属杆**）：
 /// CustomPaint 一条 path 从轴心画到针尖（先直后 S 弯），stroke 渐变
 /// 金属高光——不再是「竖条+方块」拼接（用户 11-23 点单「明显的拼接痕迹」）。
-/// 末端白圆头罩（QQ 式）+ 细针。几何验算（v2.9.52 全局坐标重算）：
+/// 末端白圆头罩（QQ 式）+ 细针。几何验算（v2.9.53 二次修正摆角）：
 /// ⚠️ v2.9.50 的 +5° 验算错在坐标系——盘心必须取 Stack 全局 (160,160)，
-/// 唱臂容器 @ left:170,top:-12 有偏移；+5° 时头罩距盘心 155.5，仍在盘外
-/// 悬空（用户 11-24 实拍「播放态尾侧根本没碰到唱片」）。重算：+13° 时
-/// 头罩落 126.0（盘缘黑带 118-133 内），杆最近 109.6 > 90 不压中心图，
-/// 配重锤不出画面（Clip.none 下视觉正常）。静止 0° 头罩 174.1 盘外悬空。
+/// 唱臂容器 @ left:170,top:-12 有偏移。v2.9.52 的 +13° 验算又把旋转轴心
+/// 传成了 local(138,18) 而点用了全局坐标——两套坐标混用，+13° 实际头罩
+/// 距盘心 159 仍在盘外（用户 11-24 实拍「播放态尾侧根本没碰到唱片」）。
+/// v2.9.53 全局坐标统一重算（tmp/arm_geom_v53.py）：+17.5° 时针尖落
+/// 117（盘缘黑带 118-133 内缘）、头罩心 109.8（未压中心图 90）、杆最近
+/// 94.6 > 90 不压封面；静止 0° 头罩 174.1 / 针尖 179.7 盘外悬空。
+/// 细针改为斜向盘心（local (118,296)→(112,304)），落针更贴盘缘。
 /// ⚠️ 旋转方向铁律：y-down 坐标正角=顺时针=(0,1)甩向左（盘侧）。
 /// 容器 160×310 @ left:170, top:-12；轴心 local(138,18)=全局(308,6)。
 class _ToneArm extends StatelessWidget {
@@ -595,7 +599,7 @@ class _ToneArm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedRotation(
-      turns: (playing ? 13 : 0) / 360,
+      turns: (playing ? 17.5 : 0) / 360,
       duration: const Duration(milliseconds: 700),
       curve: Curves.easeOutCubic,
       alignment: const Alignment(-1 + 2 * 138 / 160, -1 + 2 * 18 / 310),
@@ -739,12 +743,13 @@ class _ToneArmPainter extends CustomPainter {
     canvas.drawCircle(head.translate(-3, -3.5), 2.2,
         Paint()..color = Colors.white.withValues(alpha: 0.85));
 
-    // 细针：从头罩底部伸出指向盘面
+    // 细针：从头罩底部斜向盘心伸出（v2.9.53：竖直针改为斜针，
+    // 播放态落针更贴盘缘黑带，tmp/arm_geom_v53.py 验算）
     final needle = Paint()
       ..strokeWidth = 1.6
       ..strokeCap = StrokeCap.round
       ..color = const Color(0xFF5A5A60);
-    canvas.drawLine(const Offset(118, 298), const Offset(118, 306), needle);
+    canvas.drawLine(const Offset(118, 296), const Offset(112, 304), needle);
   }
 
   @override

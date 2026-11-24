@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
+import 'dialog_theme.dart';
 import 'gen/version.g.dart' show kGenVersionCode, kGenVersionName;
 import 'toast.dart';
 
@@ -144,17 +145,36 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('发现新版本 ${widget.info.versionName}'),
+    final cs = Theme.of(context).colorScheme;
+    return AppDialogShell(
+      icon: Icons.system_update_alt,
+      title: '发现新版本 ${widget.info.versionName}',
+      actions: dialogActions(
+        context,
+        cancelText: '下次再说',
+        confirmText: '立即更新',
+        confirmEnabled: progress == null,
+        onCancel: () => Navigator.of(context).pop(),
+        onConfirm: _install,
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.info.notes.isNotEmpty) Text(widget.info.notes),
+          if (widget.info.notes.isNotEmpty)
+            Text(widget.info.notes,
+                style: TextStyle(fontSize: 14, height: 1.5, color: cs.onSurfaceVariant)),
           if (progress != null) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: progress),
-            const SizedBox(height: 4),
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 5,
+                backgroundColor: cs.primary.withValues(alpha: 0.12),
+              ),
+            ),
+            const SizedBox(height: 6),
             Text(progress! < 1 ? '下载中 ${(progress! * 100).toStringAsFixed(0)}%' : '下载完成，请确认安装',
                 style: const TextStyle(fontSize: 12, color: Colors.grey)),
           ],
@@ -165,16 +185,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('下次再说'),
-        ),
-        FilledButton(
-          onPressed: progress == null ? _install : null,
-          child: const Text('立即更新'),
-        ),
-      ],
+      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
     );
   }
 }

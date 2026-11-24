@@ -396,6 +396,12 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       return '本机无缓存且当前离线；联网后到「我的-一键离线下载」整库下载即可离线听';
     }
     if (msg.contains('404') || msg.contains('format')) return '音源不可用（404）';
+    // v2.9.53：ExoPlayer「(code) Source error」= 拉流/解码中途失败（服务器
+    // 瞬断、LockCaching 代理竞态等），与 v2.9.49 闪退同族——重试即恢复。
+    // 明文提示用户点 toast 上的「重试」。
+    if (msg.contains('source error')) {
+      return '拉流中断（Source error），点「重试」通常可恢复';
+    }
     // v2.9.47：明文带上原始错误码/类型，用户报障时能对上号
     return '播放出错：${raw.length > 80 ? raw.substring(0, 80) : raw}';
   }
@@ -649,6 +655,15 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       return;
     }
     await player.play();
+  }
+
+  /// 播放失败后的一键重试（v2.9.53：toast 撤销按钮位挂「重试」）。
+  /// 当前曲重建音源再播——「Source error」多为拉流瞬断，重开一个
+  /// source 即恢复（与 v2.9.49 的重试经验一致）。
+  Future<void> retryCurrent() async {
+    if (songQueue.isEmpty || index < 0 || index >= songQueue.length) return;
+    _sourceLoaded = false;
+    await _playAt(index);
   }
 
   @override
