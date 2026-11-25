@@ -392,7 +392,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       final resp = await http.post(
         Uri.parse('$_base/download'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'provider': r.provider, 'id': r.id, 'kw': kw.text.trim()}),
+        // v2.9.59：带上点单行的 title/artist——qq→聚合源转发时服务端
+        // 按它们挑同名曲，不再盲选聚合源第一行（曾把 BIGBANG 点单
+        // 下成 TF家族 Severus 翻唱）。
+        body: jsonEncode({
+          'provider': r.provider,
+          'id': r.id,
+          'kw': kw.text.trim(),
+          'title': r.title,
+          'artist': r.artist,
+        }),
       ).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
         setState(() => jobs[jobKey] = 'failed');
