@@ -1388,10 +1388,13 @@ class Handler(BaseHTTPRequestHandler):
                                 pass
                     threading.Thread(target=_resolve_gd_pics, args=(_todo,),
                                      daemon=True).start()
-            # 正版优先排序：评分高的在前（盗版/翻唱/伴奏沉底）
+            # 正版优先排序：评分高的在前（盗版/翻唱/伴奏沉底）。
+            # v2.9.57：score 随响应透出（key=score），App 端不再按 hot 重排
+            # ——hot 语义跨源不可比（migu 播放数百万级 vs netease 0-100），
+            # App 重排会把正版原曲压到聚合源翻唱后面（用户点单）。
             out.sort(key=lambda r: r["_score"], reverse=True)
             for r in out:
-                r.pop("_score", None)
+                r["score"] = round(r.pop("_score"), 1)
             # v2.9.52：标记曲库已存在（归一化 title+artist 匹配）。
             # 删除过的歌重搜时 app 端据此撤销 stale 对号、放行重新下载
             # （此前本地 _doneBook 永久记账，删了歌对号还挂着无法重下）。
