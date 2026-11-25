@@ -610,12 +610,20 @@ def _quality_score(kw: str, r: dict) -> float:
     #    ⚠️ 仿冒频道坑：歌手「包含」期望名不够——「周杰伦音乐汇」这类仿冒
     #    频道包含「周杰伦」却会拿满分。按分隔符（,/&、）拆段：期望歌手与某段
     #    **全等**才给满加成（真合作曲也拆段命中）；仅整体包含只给零头。
+    #    v2.9.58：标题完全对不上（else 分支，-300）时跳过歌手加成与 VIP 加成
+    #    ——那是同歌手的**另一首歌**（搜「一天一天 BIGBANG」时 IF YOU/
+    #    BANG BANG BANG 靠歌手 250+热度 300+VIP 50 顶到 300 分，压过
+    #    标题带注记的原曲 210 分，正版沉底事故）。歌手命中只对「唱了这首歌」
+    #    的候选有意义，标题都不沾边就不是这首歌。
+    title_miss = not (want_title and
+                      (title_clean_n == want_title or want_title in title))
     if want_artist and want_artist in artist:
         artist_parts = [p for p in re.split(r"[,/&、]", artist) if p]
         exact_hit = want_artist in artist_parts
-        score += 250 if exact_hit else 60
-        if want_title and title_clean_n == want_title and exact_hit:
-            score += 150
+        if not title_miss:
+            score += 250 if exact_hit else 60
+            if want_title and title_clean_n == want_title and exact_hit:
+                score += 150
     elif want_artist and artist and want_artist not in artist:
         # 明确的期望歌手但候选歌手对不上（cover 换人）：重罚
         score -= 200
@@ -625,8 +633,9 @@ def _quality_score(kw: str, r: dict) -> float:
         if m.strip() and m.strip() in blob:
             score -= 400
             break
-    # ⑤ fee=1（netease VIP 真原曲）加一点：能下最好，不能下也比翻唱强（用户可见 VIP 标）
-    if r.get("fee") == 1:
+    # ⑤ fee=1（netease VIP 真原曲）加一点：能下最好，不能下也比翻唱强（用户可见 VIP 标）。
+    #    v2.9.58：仅在标题沾边时给——另一首歌的 VIP 与点单无关。
+    if r.get("fee") == 1 and not title_miss:
         score += 50
     return score
 

@@ -1,9 +1,9 @@
 {
- "versionCode": 79,
- "versionName": "2.9.57",
- "apk": "mini-player-v2.9.57.apk",
- "notes": "歌词修复：纯文本（无时间戳）歌词不再导致全部显示 00:00、点行卡死（服务端过滤+App 降级浏览+修复 4 首存量脏数据）；搜索排序修复：正版原曲恢复置顶（取消按热度跨源重排）；歌词页自动跟滚恢复时清除滑动选中标记",
- "version": "2.9.57",
- "code": 79,
- "url": "mini-player-v2.9.57.apk"
+ "versionCode": 80,
+ "versionName": "2.9.58",
+ "apk": "mini-player-v2.9.58.apk",
+ "notes": "搜索排序二次修复：同歌手的其他歌不再压过点单原曲（标题不沾边跳过歌手/VIP加成，一天一天/BIGBANG 类场景原曲回顶部）；下载完成对号即时亮起并持久（done 后静默刷新 installed，90 秒后不再消失）；已是最新版本改为版本行内联提示，不再弹底部胶囊",
+ "version": "2.9.58",
+ "code": 80,
+ "url": "mini-player-v2.9.58.apk"
 }

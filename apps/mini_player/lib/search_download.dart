@@ -33,10 +33,12 @@ class _SearchResult {
   // v2.9.52：服务端用曲库匹配标记的「已在本地曲库」（title+artist 归一化
   // 匹配 Navidrome）。删除过的歌重搜时为 false——对号以它为准，stale
   // 本地账本自动失效，放行重新下载。
-  final bool installed;
+  // v2.9.58：改为非 final——下载完成后 _refreshInstalledFlags 原地更新，
+  // 对号即时亮起且 90s GC 后不再消失。
+  bool installed;
   _SearchResult(this.provider, this.id, this.title, this.artist, this.album,
       this.vip, this.hot, this.duration,
-      {this.pic = '', this.artistPic = '', this.installed = false});
+      {this.installed = false, this.pic = '', this.artistPic = ''});
 }
 
 /// 结果行封面（v2.9.34）：专辑图 > 歌手图 > 唱片图标。
@@ -81,6 +83,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Map<String, (int, int?)> progress = {};
   Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
   final Set<String> _toastNames = {}; // 同一首只 toast 一次
+  // v2.9.58：done 后静默刷新 installed 标记的防重入闸
+  bool _installRefreshing = false;
   final Set<String> _failedToasted = {}; // 失败只 toast 一次
   Timer? _poll;
   // 上次搜索的关键词（下拉刷新重搜用）
@@ -245,6 +249,20 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
             Future.delayed(const Duration(seconds: 95), () => _toastNames.remove(name));
           }
+          // v2.9.58：done 后静默重搜一次，拿服务端 installed=true。
+          // 此前对号只靠 state=='done' 撑 90s（服务端 GC 后消失），
+          // 结果页上「下载完→对号闪没」被用户当成不显示。
+          // 延迟 6s：给 ingest 落盘 + Navidrome startScan 留时间。
+          if (mounted && _lastQuery.isNotEmpty && !_installRefreshing) {
+            _installRefreshing = true;
+            Future.delayed(const Duration(seconds: 6), () async {
+              try {
+                await _refreshInstalledFlags(_lastQuery);
+              } finally {
+                _installRefreshing = false;
+              }
+            });
+          }
         }
         // 失败 moment：明确 toast（v2.9.31）——之前失败只是状态变回
         // 下载按钮，用户完全不知道下载过/失败了什么。同时清掉本地 pending。
@@ -323,6 +341,37 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     // v2.9.57：保持服务端的正版优先排序（score 字段），App 不再按 hot 重排
     // ——hot 跨源语义不可比（migu 播放数百万级 vs netease 0-100 榜单热度），
     // 旧逻辑把正版原曲压到高播放翻唱后面（用户点单「正版歌曲非常靠下」）。
+  }
+
+  /// v2.9.58：静默刷新结果行的 installed 标记（下载完成后调用）。
+  /// 不重建列表：按 provider:id 匹配只更新 installed 位，保滚动位置与顺序。
+  Future<void> _refreshInstalledFlags(String q) async {
+    if (!mounted || results == null || results!.isEmpty) return;
+    try {
+      final r = await http
+          .get(Uri.parse('$_base/search?kw=${Uri.encodeQueryComponent(q)}'))
+          .timeout(const Duration(seconds: 20));
+      final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      final fresh = <String, bool>{
+        for (final item in (j['results'] as List? ?? []))
+          '${item['provider']}:${item['id']}':
+              (item['installed'] ?? false) as bool,
+      };
+      if (!mounted || results == null) return;
+      var changed = false;
+      setState(() {
+        for (final r in results!) {
+          final flag = fresh['${r.provider}:${r.id}'];
+          if (flag != null && flag != r.installed) {
+            r.installed = flag;
+            changed = true;
+          }
+        }
+      });
+      if (changed) _saveBooks(); // 无操作占位：保持与 done 记账同周期
+    } catch (_) {
+      // 静默失败：下次搜索自然校正
+    }
   }
 
   static String _durText(int? secs) {

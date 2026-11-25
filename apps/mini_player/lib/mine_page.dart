@@ -66,6 +66,9 @@ class _MinePageState extends State<MinePage> {
   int totalPlayCount = 0;
   int listenSeconds = 0;
   bool _checkingUpdate = false; // 版本行点按查更新时转圈
+  // v2.9.58：已是最新时内联展示在版本行副标题（替代底部胶囊 toast）
+  String? _upToDateNote;
+  DateTime? _upToDateAt; // 4s 后自动清除
 
   @override
   void initState() {
@@ -149,6 +152,21 @@ class _MinePageState extends State<MinePage> {
                     : () => manualCheckUpdate(context, widget.client.server,
                         setBusy: (b) {
                           if (mounted) setState(() => _checkingUpdate = b);
+                        },
+                        onUpToDate: (note) {
+                          // v2.9.58：已是最新不再弹胶囊，行内副标题提示 4s
+                          if (!mounted) return;
+                          setState(() => _upToDateNote = note);
+                          _upToDateAt = DateTime.now();
+                          Future.delayed(const Duration(seconds: 4), () {
+                            if (!mounted) return;
+                            if (_upToDateAt != null &&
+                                DateTime.now()
+                                    .difference(_upToDateAt!) >=
+                                    const Duration(seconds: 3)) {
+                              setState(() => _upToDateNote = null);
+                            }
+                          });
                         }),
                 leading: _checkingUpdate
                     ? const SizedBox(
@@ -160,8 +178,12 @@ class _MinePageState extends State<MinePage> {
                     style: TextStyle(fontWeight: FontWeight.bold)),
                 subtitle: Text(_checkingUpdate
                     ? '正在检查更新…'
-                    : 'v$kAppVersionName（点按检查更新）',
-                    style: const TextStyle(fontSize: 12)),
+                    : _upToDateNote ?? 'v$kAppVersionName（点按检查更新）',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: _upToDateNote != null
+                            ? const Color(0xFF26A69A)
+                            : null)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

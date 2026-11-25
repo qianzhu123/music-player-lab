@@ -86,18 +86,25 @@ Future<String> downloadApk(String url, void Function(int, int) onProgress) async
 }
 
 /// 手动「检查更新」入口（v2.9.24，「我的」页版本行点击触发）。
-/// busy 回调驱动按钮转圈；有新版弹 [UpdateDialog]，已是最新弹 toast。
+/// busy 回调驱动按钮转圈；有新版弹 [UpdateDialog]，已是最新用
+/// [onUpToDate] 回调（v2.9.58：由调用方在版本行内联展示，不再弹
+/// 底部胶囊——用户点单「已最新版本的胶囊弹窗多余」）。
 Future<void> manualCheckUpdate(
   BuildContext context,
   String navidromeServer, {
   void Function(bool)? setBusy,
+  void Function(String)? onUpToDate,
 }) async {
   setBusy?.call(true);
   final info = await checkForUpdate(navidromeServer);
   setBusy?.call(false);
   if (!context.mounted) return;
   if (info == null) {
-    showAppToast(context, '已是最新版本');
+    if (onUpToDate != null) {
+      onUpToDate('已是最新版本');
+    } else {
+      showAppToast(context, '已是最新版本');
+    }
     return;
   }
   if (!context.mounted) return;
