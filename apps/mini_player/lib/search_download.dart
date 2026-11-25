@@ -320,12 +320,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     } finally {
       if (mounted) setState(() => searching = false);
     }
-    // 同名歌曲区分正版：热度高的排前面（null 沉底）
-    if (mounted && results != null) {
-      setState(() {
-        results!.sort((a, b) => (b.hot ?? -1).compareTo(a.hot ?? -1));
-      });
-    }
+    // v2.9.57：保持服务端的正版优先排序（score 字段），App 不再按 hot 重排
+    // ——hot 跨源语义不可比（migu 播放数百万级 vs netease 0-100 榜单热度），
+    // 旧逻辑把正版原曲压到高播放翻唱后面（用户点单「正版歌曲非常靠下」）。
   }
 
   static String _durText(int? secs) {

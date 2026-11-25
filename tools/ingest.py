@@ -338,7 +338,15 @@ def download_one(pick: dict, prov: dict, out_dir: Path, cookie: str = "",
         except Exception as e:
             print(f"  lyric fetch failed: {e}")
     if lrc_text:
-        dest.with_suffix(".lrc").write_text(lrc_text, encoding="utf-8")
+        # v2.9.57: only write TIMED lrc. Some sources (migu "@migu music@"
+        # payload, certain netease rows) return plain text with no
+        # [mm:ss.xx] lines — Navidrome then serves it as unsynced lyrics
+        # (synced=false) and the app shows every line at 00:00 (all
+        # timestamps collapse to 0).
+        if re.search(r"^\[\d{1,2}:\d{2}", lrc_text, re.M):
+            dest.with_suffix(".lrc").write_text(lrc_text, encoding="utf-8")
+        else:
+            print("  lyric skipped (no timestamps, plain text)")
     try:
         write_tags(dest, meta)
     except Exception as e:

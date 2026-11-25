@@ -191,6 +191,16 @@ class _LyricsViewState extends State<LyricsView> {
     _lastPos = pos;
     final ls = lines;
     if (ls == null || ls.isEmpty || !mounted) return;
+    // v2.9.57：用户停止滑动、自动跟滚恢复时清掉浏览选中态（加粗+时间胶囊
+    // 随之消失）——用户点单「不滑动状态下自动回到当前歌词时，滑动的标记
+    // 可以消失」。此前 _exitBrowsing 只在点行跳转时触发，浏览标记会一直挂着。
+    if (_browsing &&
+        DateTime.now().isAfter(_userScrollUntil) &&
+        _scroll.position.userScrollDirection == ScrollDirection.idle) {
+      _exitBrowsing();
+    }
+    // v2.9.57：纯文本歌词（无时间戳）不参与行查找/跟滚/卡拉OK。
+    if (!_lyricsSynced) return;
     final ms = pos.inMilliseconds - kLyricsLeadMs;
     int lo = 0, hi = ls.length - 1, found = -1;
     while (lo <= hi) {
@@ -217,7 +227,13 @@ class _LyricsViewState extends State<LyricsView> {
       // 同一行内推进：卡拉OK字级进度必须持续刷新。
       // v2.9.43 bug：这里曾带 `_idleLine == null` 条件 → 一旦出现选中行
       // （哪怕是误触发），卡拉OK填充就冻结在原地 =「加粗到一半停止」。
-      setState(() {});
+      // v2.9.57：只有当前行真的在视口内、且确实处于播放中才逐帧重建；
+      // 暂停态位置流不再发事件（天然静默）。无脑 setState 会把整个
+      // ListView 以 20fps 全量重建（百行级列表=可感知卡顿，用户点单
+      // 「点一下时间歌词会卡死」的成分之一）。
+      if (_curLine >= 0 && _karaokeFrac < 1.0) {
+        setState(() {});
+      }
     }
   }
 
@@ -295,12 +311,23 @@ class _LyricsViewState extends State<LyricsView> {
     return Duration(milliseconds: d <= 0 ? 8000 : d);
   }
 
+  /// 歌词是否可用（有真实时间戳）。部分来源下载时带的是纯文本「歌词」
+  ///（无 [mm:ss] 行），App 端曾把全部行 start 折叠成 0 → 所有行显示
+  /// 00:00、点行 seek(0) 卡死、卡拉OK原地全亮。服务端已过滤（v2.9.57），
+  /// 历史脏数据靠这里兜底：按纯文本浏览渲染，不做跟滚/卡拉OK/时间胶囊。
+  bool get _lyricsSynced {
+    final ls = lines;
+    if (ls == null || ls.isEmpty) return false;
+    return ls.any((l) => l.startMs > 0);
+  }
+
   /// 当前行字级进度 0.0~1.0（线性插值：行内均匀推进）。
   /// v2.9.54：与行查找同用提前 kLyricsLeadMs 的比对位置——填充和
   /// 行切换必须一致，否则切换早了、填充还慢半拍。
   double get _karaokeFrac {
     final ls = lines;
     if (ls == null || _curLine < 0 || _curLine >= ls.length) return 0;
+    if (!_lyricsSynced) return 0;
     final line = ls[_curLine];
     final durMs = _lineDur(_curLine).inMilliseconds;
     if (durMs <= 0) return 1;
@@ -395,7 +422,13 @@ class _LyricsViewState extends State<LyricsView> {
               height: _lineH,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: idle ? () => _jumpTo(i) : () => _bringToCenter(i),
+                // v2.9.57：纯文本歌词（无时间戳）点行无跳转语义（seek 会
+                // 全部跳 0）；仅保留浏览选中。
+                onTap: !_lyricsSynced
+                    ? () => _bringToCenter(i)
+                    : idle
+                        ? () => _jumpTo(i)
+                        : () => _bringToCenter(i),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
