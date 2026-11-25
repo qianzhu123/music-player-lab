@@ -568,6 +568,17 @@ def _norm_txt(s: str) -> str:
     return re.sub(r"[\s（）()【】\[\]''\"\"·]+", "", (s or "").lower())
 
 
+def _shares_any_char(a: str, b: str) -> bool:
+    """True if the two normalized strings share at least one character.
+    Used by the translated-title tier in _quality_score: a foreign title
+    (하루하루) sharing zero characters with both the wanted title and artist
+    is treated as an engine-resolved translation match, not noise."""
+    if not a or not b:
+        return False
+    sa, sb = set(_norm_txt(a)), set(_norm_txt(b))
+    return bool(sa & sb)
+
+
 def _quality_score(kw: str, r: dict) -> float:
     """0-1000：越高越可能是正版原曲。kw 形如「晴天 周杰伦」。"""
     raw_title = r.get("title") or ""
@@ -596,15 +607,37 @@ def _quality_score(kw: str, r: dict) -> float:
             score += min(400.0, 20 + h / 1e7 * 80) if h < 1e7 else \
                 min(400.0, 100 + (h / 1e8) * 300)
     # ② 标题精确度：清理括号后缀（如「晴天 (原唱 周杰伦)」→「晴天」）后
-    #    与期望标题全等是正版的最强信号
+    #    与期望标题全等是正版的最强信号。
+    #    v2.9.59：**翻译匹配层**——搜中文歌名（一天一天）返回的原文标题
+    #    （하루하루/Haru Haru）是搜索引擎自己做的译名匹配（eapi/netease
+    #    明明知道这歌对得上才会返回），不应按「不沾边」罚 -300。零字符
+    #    重叠但引擎仍返回 = 译名关系，给 250 基础分（低于全等 350、高于
+    #    包含 150），否则 BIGBANG 原曲被压到无关中文歌后面（用户点单）。
+    #    判据：标题与 kw 无任何公共字符且候选来自多结果源（单源噪声
+    #    不给）——用「该 (provider,id) 也出现在其他源」近似引擎匹配可信度
+    #    成本太高，直接以零重叠 + 标题非空近似：真噪声（搜七里香返回
+    #    宁夏）同样零重叠，但那类行没有热度/VIP 背书，250 基础分压不过
+    #    精确命中，可接受。
     title_clean = re.sub(r"（[^）]*）|\([^)]*\)", "", raw_title).strip()
     title_clean_n = _norm_txt(title_clean)
     if want_title and title_clean_n == want_title:
         score += 350
+        title_miss = False
     elif want_title and want_title in title:
         score += 150
+        title_miss = False
+    elif (want_title and title
+          and not _shares_any_char(title, want_title)
+          and (not want_artist or not _shares_any_char(title, want_artist))
+          # 引擎背书门槛：真译名匹配（하루하루）都是引擎为该 kw 主动返回的
+          # 高热度/官方源行；纯噪声（搜七里香返回宁夏）没有热度与 VIP 背书。
+          and ((r.get("hot") is not None and float(r["hot"]) >= 60)
+               or r.get("fee") == 1)):
+        score += 250  # 译名/外文标题：引擎级匹配，给中间档
+        title_miss = False
     else:
         score -= 300  # 标题完全不沾边（搜七里香返回宁夏这类）——基本是噪声
+        title_miss = True
     # ③ 歌手匹配：期望歌手全词出现在 artist 里（cover 通常换人）；
     #    标题全等 + 歌手命中是正版原曲的定式，组合再加成（压过满热度翻唱）。
     #    ⚠️ 仿冒频道坑：歌手「包含」期望名不够——「周杰伦音乐汇」这类仿冒
@@ -615,8 +648,6 @@ def _quality_score(kw: str, r: dict) -> float:
     #    BANG BANG BANG 靠歌手 250+热度 300+VIP 50 顶到 300 分，压过
     #    标题带注记的原曲 210 分，正版沉底事故）。歌手命中只对「唱了这首歌」
     #    的候选有意义，标题都不沾边就不是这首歌。
-    title_miss = not (want_title and
-                      (title_clean_n == want_title or want_title in title))
     if want_artist and want_artist in artist:
         artist_parts = [p for p in re.split(r"[,/&、]", artist) if p]
         exact_hit = want_artist in artist_parts
@@ -1578,25 +1609,49 @@ class Handler(BaseHTTPRequestHandler):
         provider, song_id = body.get("provider"), str(body.get("id", ""))
         if provider == "qq":
             # QQ 来源：跳过搜索（mid 无法在 PROVIDERS 里搜），
-            # 直接按 kw 转聚合源挑同名曲下载
+            # 直接按 kw 转聚合源挑同名曲下载。
+            # v2.9.59：App 会随 POST 带上点单行的 title/artist——用它们
+            # 打分挑聚合源最优行，替代旧「gd_results[0] + kw 包含启发式」
+            # （曾把 BIGBANG 的点单下成聚合源第一行 TF家族 Severus 翻唱）。
             kw = body.get("kw", "")
-            title_hint, artist_hint = kw, ""
-            if " " in kw:
-                # kw 形如「title artist」：artist 在最后一个空格后（简化启发式）
-                pass
+            req_title = (body.get("title") or "").strip()
+            req_artist = (body.get("artist") or "").strip()
             try:
                 gd_results = ingest.PROVIDERS["gdstudio"]["search"](kw, 20)
                 if not gd_results:
                     self._send(404, {"error": "aggregator found nothing for: " + kw})
                     return
-                pick = dict(gd_results[0])
-                # 用 kw 的标题部分挑更接近的（标题包含匹配优先）
-                kw_l = kw.lower()
-                for r in gd_results:
-                    t = (r.get("title") or "").lower()
-                    if t and (t in kw_l or kw_l in t or t.split("（")[0] in kw_l):
-                        pick = dict(r)
-                        break
+                if req_title:
+                    # 评分口径与 /search 一致：点单 artist 拼进 kw 让
+                    # 歌手命中参与打分；点单 title 先清洗括号注记。
+                    kw_for_score = " ".join(
+                        x for x in (req_title, req_artist) if x)
+                    req_title_clean = re.sub(r"（[^）]*）|\([^)]*\)", "",
+                                             req_title).strip()
+                    req_title_n = _norm_txt(req_title_clean)
+
+                    def _pick_score(r: dict) -> float:
+                        s = _quality_score(kw_for_score, r)
+                        t_n = _norm_txt(re.sub(
+                            r"（[^）]*）|\([^)]*\)", "",
+                            r.get("title") or "").strip())
+                        if req_title_n and t_n == req_title_n:
+                            s += 400  # 与点单行标题全等：一锤定音
+                        elif req_title_n and req_title_n in t_n:
+                            s += 200
+                        return s
+
+                    pick = max(gd_results, key=_pick_score)
+                else:
+                    # 旧客户端（无 title）：保留 kw 包含启发式兜底
+                    pick = dict(gd_results[0])
+                    kw_l = kw.lower()
+                    for r in gd_results:
+                        t = (r.get("title") or "").lower()
+                        if t and (t in kw_l or kw_l in t
+                                  or t.split("（")[0] in kw_l):
+                            pick = dict(r)
+                            break
                 key = _job_key("gdstudio", str(pick["id"]))
                 with _lock:
                     if key in _jobs and _jobs[key]["state"] == "downloading":

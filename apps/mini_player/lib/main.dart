@@ -442,11 +442,11 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       setState(() => c.online = true);
       await Subsonic.setWasConnected(true); // 下次启动静默自动回连
       _checkUpdateIfDue(c.server);
-      // v2.9.47：补发离线期间暂存的删除（成功即提示，失败留队列）
+      // v2.9.47：补发离线期间暂存的删除（v2.9.59 成功改静默，失败留队列）
       // ignore: discarded_futures
       DeleteQueue.flush(serverBase(c.server)).then((n) {
-        if (n > 0 && mounted) {
-          showAppToast(context, '已同步 $n 首离线期间的删除');
+        if (n > 0) {
+          debugPrint('connect: flushed $n offline deletions');
           // ignore: discarded_futures
           c.allSongs().then((_) {}, onError: (_) {}); // 刷新曲库缓存
         }
@@ -465,10 +465,10 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       final u = Uri.parse(c.server);
       final statsBase = '${u.scheme}://${u.host}:45332';
       final gained = await PlayStats.syncFromServer(statsBase);
-      if (mounted && gained > 0) {
-        showAppToast(context, '已同步播放统计（合并 $gained 次来自其他设备）');
-      }
-      showAppToast(context, '已连接服务器');
+      // v2.9.59：连接成功的提示全部静默（用户点单：底部胶囊每次启动都弹、
+      // 还叠在播放条上）。连接状态本身有云朵图标表达；同步失败本来就不提示。
+      // 只保留失败分支的 toast（下面 else）。
+      debugPrint('connect: stats merged $gained from other devices');
     } else {
       showAppToast(context, '连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi');
     }

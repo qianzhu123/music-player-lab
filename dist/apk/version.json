@@ -1,9 +1,9 @@
 {
- "versionCode": 80,
- "versionName": "2.9.58",
- "apk": "mini-player-v2.9.58.apk",
- "notes": "搜索排序二次修复：同歌手的其他歌不再压过点单原曲（标题不沾边跳过歌手/VIP加成，一天一天/BIGBANG 类场景原曲回顶部）；下载完成对号即时亮起并持久（done 后静默刷新 installed，90 秒后不再消失）；已是最新版本改为版本行内联提示，不再弹底部胶囊",
- "version": "2.9.58",
- "code": 80,
- "url": "mini-player-v2.9.58.apk"
+ "versionCode": 81,
+ "versionName": "2.9.59",
+ "apk": "mini-player-v2.9.59.apk",
+ "notes": "搜索排序三次修复：外文原曲识别（搜一天一天 BIGBANG 하루하루 升到第4、带歌手搜第1）；修复 QQ 源点单下错歌（点 BIGBANG 却下了 TF家族翻唱——转发聚合源改为按点单行标题+歌手精确挑曲）；连接成功类底部胶囊提示全部静默（不再每次启动叠在播放条上）",
+ "version": "2.9.59",
+ "code": 81,
+ "url": "mini-player-v2.9.59.apk"
 }
