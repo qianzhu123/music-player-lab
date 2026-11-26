@@ -130,13 +130,10 @@ class _ToastPillState extends State<_ToastPill>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
             decoration: BoxDecoration(
-              color: const Color(0xE6222226), // 90% 不透明深灰
+              color: const Color(0xF0222226), // 94% 不透明深灰
               borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-              boxShadow: const [
-                BoxShadow(
-                    color: Colors.black45, blurRadius: 16, offset: Offset(0, 4)),
-              ],
+              // v2.9.62：去掉描边和阴影——用户反馈「文字底部两道横杠」
+              // 就是胶囊的底边框+阴影在浅色内容上形成的双线
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
