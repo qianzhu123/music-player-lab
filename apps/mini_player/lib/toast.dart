@@ -12,6 +12,13 @@ import 'package:flutter/material.dart';
 /// 带操作按钮（如撤销/重试）时用 [actionLabel]+[onAction]。
 ///
 /// 保留历史铁律：Overlay 版自带 Timer 硬超时，弹窗不会挂几十秒不消失。
+///
+/// v2.9.64：同一时刻只保留一个 toast（单槽）。旧实现每次 insert 新 entry
+/// 都叠在前一个上面——重复提示（如每 3s 轮询弹一次失败）时，后弹胶囊的
+/// 圆角边缘从前一个上下露出来，就是用户看到的「文字下方两道横线」。
+/// 新 toast 先移除旧槽再入槽，永远只有一枚胶囊在屏。
+OverlayEntry? _activeToast;
+
 void showAppToast(
   BuildContext context,
   String message, {
@@ -22,6 +29,11 @@ void showAppToast(
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
 
+  // 单槽：先收掉还挂着的上一枚（含它的 Timer——controller.dismissed 后
+  // 其 fade-out Timer 回调自己会短路返回）
+  _activeToast?.remove();
+  _activeToast = null;
+
   late final OverlayEntry entry;
   final controller = _ToastEntryController();
   final hasAction = onAction != null;
@@ -29,6 +41,7 @@ void showAppToast(
   void dismiss() {
     if (controller.dismissed) return;
     controller.dismissed = true;
+    if (_activeToast == entry) _activeToast = null;
     entry.remove();
   }
 
@@ -57,6 +70,7 @@ void showAppToast(
   );
 
   overlay.insert(entry);
+  _activeToast = entry;
   // 硬超时兜底：普通提示 2.8s 自动收；带按钮的给 5s（够点）
   Timer(Duration(milliseconds: hasAction ? 5000 : 2800), dismiss);
 }
