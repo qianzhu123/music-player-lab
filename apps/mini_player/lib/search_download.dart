@@ -94,10 +94,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   String _lastQuery = '';
   // 服务端 job 只保留 90s；对号要"永久"显示就得本地记账（key -> 完成时间戳 ms）。
   // 提交下载时记 pending，确认失败移除，确认完成转 done——重启 app 也还在。
+  // v2.9.64：pending 改「key -> 提交时间戳」。旧实现是纯 Set 且只有失败/完成
+  // 才移除——若轮询间隙错过服务端 90s 的终态窗口（app 切后台/换页），pending
+  // 永远挂着 → 该行永远转圈（用户「两首歌一直卡死」真因：服务端其实已
+  // done，见 /history）。现在带时间戳，超过 pendingTtl 自动过期回落下载按钮。
   Map<String, int> _doneBook = {};
-  Set<String> _pendingBook = {};
+  Map<String, int> _pendingBook = {};
   static const _doneBookKey = 'download_done_book_v1';
-  static const _pendingBookKey = 'download_pending_book_v1';
+  static const _pendingBookKey = 'download_pending_book_v2';
+  // pending 过期时长：服务端 GC 只留终态 90s，这里留 3 分钟余量
+  static const _pendingTtl = Duration(minutes: 3);
   // ---- 搜索历史 + 联想（v2.9.34）----
   List<String> _history = []; // 新的在前，去重
   static const _historyKey = 'search_history_v1';
@@ -127,10 +133,11 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
               ? (jsonDecode(sp.getString(_doneBookKey)!)
                   as Map<String, dynamic>)
               : {});
-      _pendingBook = Set<String>.from(
+      _pendingBook = Map<String, int>.from(
           (sp.getString(_pendingBookKey) != null)
-              ? (jsonDecode(sp.getString(_pendingBookKey)!) as List<dynamic>)
-              : <String>[]);
+              ? (jsonDecode(sp.getString(_pendingBookKey)!)
+                  as Map<String, dynamic>)
+              : {});
       if (mounted) setState(() {});
     } catch (_) {}
   }
@@ -139,7 +146,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString(_doneBookKey, jsonEncode(_doneBook));
-      await sp.setString(_pendingBookKey, jsonEncode(_pendingBook.toList()));
+      await sp.setString(_pendingBookKey, jsonEncode(_pendingBook));
     } catch (_) {}
   }
 
@@ -392,7 +399,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     if (jobs[jobKey] == 'downloading') return;
     setState(() => jobs[jobKey] = 'downloading');
     // 本地记账 pending：轮询确认失败前按钮保持"进行中"态
-    _pendingBook.add(jobKey);
+    _pendingBook[jobKey] = DateTime.now().millisecondsSinceEpoch;
     _saveBooks();
     showAppToast(context, '正在下载到本地曲库：${r.title}（完成后回首页可见）');
     try {
@@ -633,9 +640,19 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                             onPressed: () => _download(r),
                           );
                         } else {
-                          // 服务端已无此 job：本地 pending 记着 → 仍显示进行中
-                          // （比如 app 端轮询间隙或刚提交还没进服务端列表）
-                          if (_pendingBook.contains('${r.provider}:${r.id}')) {
+                          // 服务端已无此 job：本地 pending 记着且未过期 → 仍显示
+                          // 进行中（app 端轮询间隙或刚提交还没进服务端列表）。
+                          // v2.9.64：pending 带提交时间戳，超 TTL 自动过期回落
+                          // 下载按钮——服务端终态只留 90s，错过窗口的 pending
+                          // 不再永远转圈（卡死两首歌的真因）。
+                          final pendTs =
+                              _pendingBook['${r.provider}:${r.id}'];
+                          final pendAlive = pendTs != null &&
+                              DateTime.now().difference(
+                                      DateTime.fromMillisecondsSinceEpoch(
+                                          pendTs)) <
+                                  _pendingTtl;
+                          if (pendAlive) {
                             trailing = const SizedBox(
                                 width: 20, height: 20,
                                 child: CircularProgressIndicator(

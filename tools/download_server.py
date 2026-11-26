@@ -454,9 +454,44 @@ def _save_hidden(ids: list[str]):
 
 # ---- 播放统计合并（本地权威 + 连接时多设备合并） -----------------------------
 # 模型：每台设备本地记自己的「流水」（每首歌播放次数 / 累计秒数 / 最近播放时间戳），
-# 服务器只存各设备上次推上来的快照；合并是纯加法——设备拉取「其他设备的快照」
-# 加到本地，再把自己的快照推上去。同一设备重复推快照是覆盖而非累加，天然幂等。
+# 服务器只存各设备上次推上来的快照。
+# v2.9.64：合并口径全链路改「按歌取各设备最大值」（旧加法口径在多设备下互相
+# 回声放大——A 并 B 推快照、B 又并回，同一首播放被反复累加，手机每次重连都弹
+# 「合并 N 万条」。max 单调收敛：重连后增量恒 0）。
+# 快照写入/读取时统一净化：单歌播放次数/秒数封顶（历史污染数据 12192 次/首
+# 明显是回声放大的产物，真实值 ~5-10），防污染快照借推送回灌。
 STATS_DIR = ROOT / "temp" / "stats"
+
+# 净化封顶（远高于真实收听量：真人一天单曲循环也到不了这个数）
+_STATS_PLAY_CAP = 999
+_STATS_SEC_CAP = 36000  # 单歌 10 小时
+_STATS_TOTAL_PLAY_CAP = 20000
+_STATS_TOTAL_SEC_CAP = 5000000
+
+
+def _sanitize_snapshot(snap: dict) -> dict:
+    """快照进出都过一遍封顶：单歌 plays/seconds 与 totals 超限截断。"""
+    if not isinstance(snap, dict):
+        return snap
+    plays = snap.get("plays")
+    if isinstance(plays, dict):
+        snap["plays"] = {k: min(int(v or 0), _STATS_PLAY_CAP)
+                         for k, v in plays.items()}
+    secs = snap.get("seconds")
+    if isinstance(secs, dict):
+        snap["seconds"] = {k: min(int(v or 0), _STATS_SEC_CAP)
+                           for k, v in secs.items()}
+    try:
+        snap["total_plays"] = min(int(snap.get("total_plays") or 0),
+                                  _STATS_TOTAL_PLAY_CAP)
+    except Exception:
+        snap["total_plays"] = 0
+    try:
+        snap["total_seconds"] = min(int(snap.get("total_seconds") or 0),
+                                    _STATS_TOTAL_SEC_CAP)
+    except Exception:
+        snap["total_seconds"] = 0
+    return snap
 
 
 def _stats_path(dev: str) -> Path:
@@ -466,7 +501,8 @@ def _stats_path(dev: str) -> Path:
 
 def _load_stats(dev: str) -> dict:
     try:
-        return json.loads(_stats_path(dev).read_text(encoding="utf-8"))
+        return _sanitize_snapshot(
+            json.loads(_stats_path(dev).read_text(encoding="utf-8")))
     except Exception:
         return {}
 
@@ -478,14 +514,16 @@ def _save_stats(dev: str, data: dict):
 
 
 def _merge_stats(mine: dict, others: list[dict]) -> dict:
-    """把其他设备的快照合并进我的视图（纯加法，不修改入参）。
+    """把其他设备的快照合并进我的视图（v2.9.64：按歌取最大值，不修改入参）。
     快照结构：{plays: {songId: n}, seconds: {songId: n}, total_plays: n,
-              total_seconds: n, recent: [{id,title,artist,ts}], updated: ms}"""
+              total_seconds: n, recent: [{id,title,artist,ts}], updated: ms}
+    旧「求和」口径是多设备回声放大的根因（见 STATS_DIR 注释），已废弃。
+    max 单调收敛：同一快照无论并多少次都不再增长，重连增量恒 0。"""
     out = {
         "plays": dict(mine.get("plays", {})),
         "seconds": dict(mine.get("seconds", {})),
-        "total_plays": mine.get("total_plays", 0),
-        "total_seconds": mine.get("total_seconds", 0),
+        "total_plays": int(mine.get("total_plays", 0) or 0),
+        "total_seconds": int(mine.get("total_seconds", 0) or 0),
     }
     # 最近播放：按 ts 去重合并（同一首歌取最新时间戳），按新→旧排序
     recent: dict[str, dict] = {}
@@ -495,9 +533,13 @@ def _merge_stats(mine: dict, others: list[dict]) -> dict:
     for snap in others:
         for k in ("plays", "seconds"):
             for sid, v in (snap.get(k) or {}).items():
-                out[k][sid] = out[k].get(sid, 0) + int(v or 0)
-        out["total_plays"] += int(snap.get("total_plays") or 0)
-        out["total_seconds"] += int(snap.get("total_seconds") or 0)
+                v = int(v or 0)
+                if v > out[k].get(sid, 0):
+                    out[k][sid] = v
+        out["total_plays"] = max(out["total_plays"],
+                                 int(snap.get("total_plays") or 0))
+        out["total_seconds"] = max(out["total_seconds"],
+                                   int(snap.get("total_seconds") or 0))
         for e in snap.get("recent", []):
             if not (isinstance(e, dict) and e.get("id")):
                 continue
@@ -1298,7 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
                 if f.stem == _stats_path(dev).stem:
                     continue
                 try:
-                    snap = json.loads(f.read_text(encoding="utf-8"))
+                    snap = _sanitize_snapshot(json.loads(
+                        f.read_text(encoding="utf-8")))
                     snap["_dev"] = f.stem
                     others.append(snap)
                 except Exception:
@@ -1672,6 +1715,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not dev or not isinstance(snap, dict):
                     self._send(400, {"error": "dev/snapshot required"})
                     return
+                # v2.9.64：入库前净化（封顶截断）——旧加法口径产生的污染快照
+                # （单歌上万次）不能再借推送回灌扩散
+                _sanitize_snapshot(snap)
                 snap["updated"] = int(time.time() * 1000)
                 _save_stats(dev, snap)
                 self._send(200, {"ok": True})
