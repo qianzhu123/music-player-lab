@@ -117,14 +117,18 @@ class PlayStats {
       final myPlays = await _mapOf('ps_plays');
       final mySecs = await _mapOf('ps_seconds');
       int gained = 0;
+      // v2.9.63 归并口径修复：改用「取全设备最大值」而不是「加增量」。
+      // 旧加法口径在多设备下互相回声放大：A 合并 B 的次数推快照，B 又把
+      // （已含 B 自己次数的）A 快照并回来——同一首播放被反复累加，
+      // 每次重连都弹「合并 N 条」。max 口径下单调收敛，重连不再有增量。
       for (final e in ((merged['plays'] as Map?) ?? {}).entries) {
         final v = int.tryParse('${e.value}') ?? 0;
         if (v <= 0) continue;
         final sid = '${e.key}';
-        final delta = v - (myPlays[sid] ?? 0); // 服务器视图=全设备之和
-        if (delta > 0) {
-          myPlays[sid] = (myPlays[sid] ?? 0) + delta;
-          gained += delta;
+        final cur = myPlays[sid] ?? 0;
+        if (v > cur) {
+          gained += v - cur;
+          myPlays[sid] = v;
         }
       }
       int gainedSecs = 0;
@@ -132,10 +136,10 @@ class PlayStats {
         final v = int.tryParse('${e.value}') ?? 0;
         if (v <= 0) continue;
         final sid = '${e.key}';
-        final delta = v - (mySecs[sid] ?? 0);
-        if (delta > 0) {
-          mySecs[sid] = (mySecs[sid] ?? 0) + delta;
-          gainedSecs += delta;
+        final cur = mySecs[sid] ?? 0;
+        if (v > cur) {
+          gainedSecs += v - cur;
+          mySecs[sid] = v;
         }
       }
       if (gained > 0) {
