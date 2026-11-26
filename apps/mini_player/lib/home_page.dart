@@ -512,7 +512,8 @@ class _LibraryPageState extends State<LibraryPage> {
     // v2.9.47：本地离线音频一并删掉（服务器真删后缓存也该消失，
     // 否则回收站恢复前离线还能播到已删歌）
     try {
-      await OfflineStore.removeFile(song.id);
+      await OfflineStore.removeFile(song.id,
+          title: song.title, artist: song.artist);
     } catch (_) {}
     var serverOk = false;
     if (widget.client.online) {

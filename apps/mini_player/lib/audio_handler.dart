@@ -216,7 +216,9 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     _saveResumeState(positionMs: 0); // 切歌即存（防最后一秒丢失）    // 本地离线曲库优先：文件在就绝对不碰网络（系统清缓存也不影响播放）
     String? localPath;
     try {
-      if (await OfflineStore.exists(song.id)) localPath = await OfflineStore.pathOf(song.id);
+      // v2.9.61：id 未命中走标题索引兜底（Navidrome 重建库换 id 场景）
+      localPath = await OfflineStore.pathOfSmart(song.id,
+          title: song.title, artist: song.artist);
     } catch (_) {}
     // 云歌单占位曲（未入库、无直链）：懒解析一把，解出直链再播
     if (localPath == null &&
@@ -345,7 +347,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         final len = await file.length();
         // 大小稳定（≥64KB）视为已完整，立即转存
         if (len >= 64 * 1024 && len == lastLen) {
-          await OfflineStore.importFile(song.id, file);
+          await OfflineStore.importFile(song.id, file,
+              title: song.title, artist: song.artist);
           return;
         }
         lastLen = len;
@@ -498,9 +501,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       // seek 到退出时的进度；否则只展示歌曲信息，点播放走正常解析链路。
       String? localPath;
       try {
-        if (await OfflineStore.exists(song.id)) {
-          localPath = await OfflineStore.pathOf(song.id);
-        }
+        localPath = await OfflineStore.pathOfSmart(song.id,
+            title: song.title, artist: song.artist);
       } catch (_) {}
       if (localPath != null) {
         final dur = await player.setFilePath(localPath);

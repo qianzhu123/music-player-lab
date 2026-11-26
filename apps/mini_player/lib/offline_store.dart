@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -10,12 +11,21 @@ import 'subsonic.dart';
 /// 管家一键清理不会动 files 目录，只有卸载 app 才会丢——
 /// 这保证清理缓存后离线仍能播放。
 /// 无索引文件：LRU 顺序直接用文件 mtime（播放时 touch 更新），零状态。
+///
+/// v2.9.61 标题索引：Navidrome 重建库会**重新生成全部 song id**
+/// （2026-11-23 实测 100/114 首 id 变了）——id 键的离线文件集体失联，
+/// 离线播放报「还没下载到手机」。修法：入库时把 (title|artist) ->
+/// 文件名 写进 SP 索引（offline_title_index），按 id 找不到时按
+/// 标题+歌手兜底命中，旧文件自动续用；下次连接 autoDownloadLibrary
+/// 会把新 id 补齐（跳过已有是按 id 判的，索引命中后走 import 复用
+/// 不重复下载）。
 class OfflineStore {
   static Directory? _dir;
 
   /// 缓存上限（SharedPreferences key，默认 3GB），超出按最久未播淘汰。
   static const maxBytesKey = 'offline_max_bytes';
   static const defaultMaxBytes = 3 * 1024 * 1024 * 1024;
+  static const _titleIndexKey = 'offline_title_index';
 
   static Future<Directory> _ensureDir() async {
     if (_dir != null) return _dir!;
@@ -29,17 +39,90 @@ class OfflineStore {
   static String _safeName(String id) =>
       id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
+  /// 标题索引键：归一化 title + '\n' + artist（与歌曲元数据对齐即可，
+  /// 不做繁复清洗——同一首在 Navidrome 里 title/artist 是稳定的）。
+  static String _metaKey(String title, String artist) =>
+      '${title.trim().toLowerCase()}\n${artist.trim().toLowerCase()}';
+
+  static Future<Map<String, String>> _loadIndex() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final m = jsonDecode(sp.getString(_titleIndexKey) ?? '{}')
+          as Map<String, dynamic>;
+      return m.map((k, v) => MapEntry(k, v as String));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> _saveIndex(Map<String, String> m) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_titleIndexKey, jsonEncode(m));
+    } catch (_) {}
+  }
+
+  /// 入库时登记标题索引（downloadAll/importFile 完成后调用）。
+  static Future<void> indexSong(String songId, String title, String artist,
+      {String? fileName}) async {
+    try {
+      final m = await _loadIndex();
+      m[_metaKey(title, artist)] =
+          fileName ?? '${_safeName(songId)}.mp3';
+      await _saveIndex(m);
+    } catch (_) {}
+  }
+
+  /// 按 id 找不到时按 标题+歌手 兜底（Navidrome 重建库换 id 场景）。
+  /// 返回实际文件名（'xxx.mp3'），没有则 null。
+  static Future<String?> findByMeta(String title, String artist) async {
+    try {
+      final m = await _loadIndex();
+      final fn = m[_metaKey(title, artist)];
+      if (fn == null) return null;
+      final d = await _ensureDir();
+      final f = File('${d.path}/$fn');
+      return await f.exists() ? fn : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<File> _fileOfNamed(String fileName) async {
+    final d = await _ensureDir();
+    return File('${d.path}/$fileName');
+  }
+
   static Future<File> _fileOf(String songId) async {
     final d = await _ensureDir();
     return File('${d.path}/${_safeName(songId)}.mp3');
   }
 
-  /// 该歌是否已在手机本地（离线可播）。
-  static Future<bool> exists(String songId) async {
+  /// 该歌是否已在手机本地（离线可播）。id 未命中走标题索引兜底。
+  static Future<bool> exists(String songId,
+      {String title = '', String artist = ''}) async {
     try {
-      return await (await _fileOf(songId)).exists();
+      if (await (await _fileOf(songId)).exists()) return true;
+      if (title.isEmpty) return false;
+      final fn = await findByMeta(title, artist);
+      return fn != null;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 本地文件路径（播放器用）。id 未命中走标题索引兜底；找不到返回 null。
+  static Future<String?> pathOfSmart(String songId,
+      {String title = '', String artist = ''}) async {
+    try {
+      final byId = await _fileOf(songId);
+      if (await byId.exists()) return byId.path;
+      if (title.isEmpty) return null;
+      final fn = await findByMeta(title, artist);
+      if (fn == null) return null;
+      return (await _fileOfNamed(fn)).path;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -56,10 +139,24 @@ class OfflineStore {
   }
 
   /// 删除单曲的本地离线文件（曲库页删除时同步清掉，v2.9.47）。
-  static Future<void> removeFile(String songId) async {
+  static Future<void> removeFile(String songId,
+      {String title = '', String artist = ''}) async {
     try {
       final f = await _fileOf(songId);
       if (await f.exists()) await f.delete();
+    } catch (_) {}
+    // v2.9.61：同步清标题索引（按 meta 找到的文件也要删）
+    try {
+      if (title.isNotEmpty) {
+        final fn = await findByMeta(title, artist);
+        if (fn != null) {
+          final f2 = await _fileOfNamed(fn);
+          if (await f2.exists()) await f2.delete();
+        }
+        final m = await _loadIndex();
+        m.remove(_metaKey(title, artist));
+        await _saveIndex(m);
+      }
     } catch (_) {}
   }
 
@@ -111,6 +208,9 @@ class OfflineStore {
         final tmp = File('${f.path}.part');
         await tmp.writeAsBytes(r.bodyBytes, flush: true);
         await tmp.rename(f.path);
+        // v2.9.61：登记标题索引（id 重建后兜底命中）
+        // ignore: discarded_futures
+        indexSong(song.id, song.title, song.artist);
       } catch (_) {
         failed++;
       }
@@ -123,7 +223,8 @@ class OfflineStore {
   /// （LockCaching 的缓存在 temp 目录，系统「清理缓存」会清掉——
   /// 转存到 files 目录后离线必播，这就是「播过的歌离线失灵」的根因）。
   /// 先写 .part 再改名，避免半截文件冒充已缓存。
-  static Future<bool> importFile(String songId, File src) async {
+  static Future<bool> importFile(String songId, File src,
+      {String title = '', String artist = ''}) async {
     try {
       if (!await src.exists()) return false;
       final len = await src.length();
@@ -133,6 +234,11 @@ class OfflineStore {
       final tmp = File('${f.path}.part');
       await src.copy(tmp.path);
       await tmp.rename(f.path);
+      // v2.9.61：登记标题索引（id 重建后兜底命中）
+      if (title.isNotEmpty) {
+        // ignore: discarded_futures
+        indexSong(songId, title, artist);
+      }
       await enforceLimit();
       return true;
     } catch (_) {

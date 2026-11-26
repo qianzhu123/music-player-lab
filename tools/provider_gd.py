@@ -6,6 +6,7 @@ VIP-only originals may return an empty url — caller must fall back.
 from __future__ import annotations
 
 import re
+import time
 import urllib.parse
 import urllib.request
 
@@ -17,11 +18,21 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 
-def _get(params: dict, timeout: int = 25):
+def _get(params: dict, timeout: int = 25, tries: int = 4):
+    """聚合 API 偶发 SSL EOF（实测 ~30% 请求被掐断，GFW/链路抖动）——
+    统一在此重试，间隔递增；4 次全挂才抛给上层。"""
     url = API + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return _json.loads(r.read().decode("utf-8", "replace"))
+    last: Exception | None = None
+    for i in range(tries):
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return _json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:  # noqa: BLE001 - retry any transient net error
+            last = e
+            if i < tries - 1:
+                time.sleep(0.6 * (i + 1))
+    raise last  # type: ignore[misc]
 
 
 def _gd_pic(pic_id) -> str:
