@@ -1,9 +1,9 @@
 {
- "versionCode": 81,
- "versionName": "2.9.59",
- "apk": "mini-player-v2.9.59.apk",
- "notes": "搜索排序三次修复：外文原曲识别（搜一天一天 BIGBANG 하루하루 升到第4、带歌手搜第1）；修复 QQ 源点单下错歌（点 BIGBANG 却下了 TF家族翻唱——转发聚合源改为按点单行标题+歌手精确挑曲）；连接成功类底部胶囊提示全部静默（不再每次启动叠在播放条上）",
- "version": "2.9.59",
- "code": 81,
- "url": "mini-player-v2.9.59.apk"
+ "versionCode": 82,
+ "versionName": "2.9.60",
+ "apk": "mini-player-v2.9.60.apk",
+ "notes": "搜索排序改为 QQ 音乐引擎原生顺序（搜什么第一个就是 QQ 搜到的第一个，正版原曲置顶）；封面加载修复（CDN 图统一经电脑代理转发，灰圆圈消失）；底部提示重新设计（毛玻璃卡片+状态图标，连接成功不再静默）；QQ 源点单下载按点单行精确挑曲，不再下错歌",
+ "version": "2.9.60",
+ "code": 82,
+ "url": "mini-player-v2.9.60.apk"
 }
