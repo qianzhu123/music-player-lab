@@ -46,7 +46,9 @@ class _SearchResult {
 /// 结果统一以歌呈现，不标来源）。
 class _ResultCover extends StatelessWidget {
   final _SearchResult r;
-  const _ResultCover({required this.r});
+  final String Function(String) _picProxy;
+  const _ResultCover({required this.r, required String Function(String) picProxy})
+      : _picProxy = picProxy;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +57,8 @@ class _ResultCover extends StatelessWidget {
       borderRadius: BorderRadius.circular(6),
       child: url.isNotEmpty
           ? CachedNetworkImage(
-              imageUrl: url,
+              // v2.9.60：封面统一走 PC 代理 /pic，手机直连 CDN 常失败
+              imageUrl: url.startsWith('http') ? _picProxy(url) : url,
               width: 48, height: 48, fit: BoxFit.cover,
               errorWidget: (_, __, ___) => Container(
                 width: 48, height: 48,
@@ -214,6 +217,10 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     final u = Uri.parse(widget.client.server);
     return '${u.scheme}://${u.host}:45332';
   }
+
+  /// v2.9.60 封面代理：CDN 图统一经 PC 侧 /pic 转发（带 1h 内存缓存）。
+  String _picProxy(String url) =>
+      '$_base/pic?u=${Uri.encodeQueryComponent(url)}';
 
   @override
   void dispose() {
@@ -645,7 +652,8 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                           dense: true,
                           // v2.9.34：结果行带封面（各源搜索透出 pic）；
                           // kuwo 部分行无专辑图 → 歌手图兜底 → 源色唱片图标
-                          leading: _ResultCover(r: r),
+                          leading: _ResultCover(
+                              r: r, picProxy: _picProxy),
                           title: Text(r.title,
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 14)),

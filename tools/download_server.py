@@ -44,6 +44,9 @@ _job_done_at: dict[str, float] = {}
 _lock = threading.Lock()
 # v2.9.55: gd pic_id -> resolved netease CDN URL cache (search-path backfill)
 _gd_pic_cache: dict[str, str] = {}
+# v2.9.60: /pic 封面代理缓存 (url -> (ts, bytes, content-type))
+_pic_cache: dict[str, tuple] = {}
+_pic_cache_lock = threading.Lock()
 
 
 def _lan_ip() -> str:
@@ -1390,8 +1393,13 @@ class Handler(BaseHTTPRequestHandler):
                         # (covers via albummid are the most reliable of all
                         # sources). provider_qq is search-only; downloads for
                         # qq rows route through gdstudio in /download.
+                        # v2.9.60：QQ 的引擎排序就是用户想要的目标排序
+                        # （正版第一个）——记下引擎原生 rank，最终排序时
+                        # qq 行按原生顺序优先展示。
                         from provider_qq import qq_search
                         results = qq_search(kw, 8)
+                        for _i, _r in enumerate(results):
+                            _r["_qq_rank"] = _i
                     else:
                         results = ingest.PROVIDERS[source]["search"](kw, 8)
                 except Exception as e:
@@ -1432,9 +1440,17 @@ class Handler(BaseHTTPRequestHandler):
             # v2.9.57：score 随响应透出（key=score），App 端不再按 hot 重排
             # ——hot 语义跨源不可比（migu 播放数百万级 vs netease 0-100），
             # App 重排会把正版原曲压到聚合源翻唱后面（用户点单）。
-            out.sort(key=lambda r: r["_score"], reverse=True)
+            # v2.9.60：**QQ 引擎排序优先**（用户点单「按 QQ 音乐的搜索引擎」
+            # ——QQ 自己把正版排第一）。qq 行按引擎原生 rank 先展示，
+            # 其余源按 score 排在 qq 结果之后。
+            out.sort(key=lambda r: (
+                0 if r.get("_qq_rank") is not None else 1,
+                r.get("_qq_rank") if r.get("_qq_rank") is not None else 0,
+                -r["_score"],
+            ))
             for r in out:
                 r["score"] = round(r.pop("_score"), 1)
+                r.pop("_qq_rank", None)  # 内部排序键，不外露
             # v2.9.52：标记曲库已存在（归一化 title+artist 匹配）。
             # 删除过的歌重搜时 app 端据此撤销 stale 对号、放行重新下载
             # （此前本地 _doneBook 永久记账，删了歌对号还挂着无法重下）。
@@ -1500,6 +1516,46 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 print(f"[suggestions] {e}")
                 self._send(200, {"suggestions": []})
+        elif u.path == "/pic":
+            # v2.9.60 封面代理：手机直连网易/QQ CDN 图片常失败（灰圆圈），
+            # 统一改走 PC 侧转发。u 必须是 http(s) 图片链接，30s 超时，
+            # 结果在内存缓存 1 小时，避免同一封面反复回源。
+            raw = (q.get("u") or [""])[0]
+            if not raw.startswith(("http://", "https://")):
+                self._send(400, {"error": "bad url"})
+                return
+            key = raw
+            now = time.time()
+            with _pic_cache_lock:
+                hit = _pic_cache.get(key)
+                if hit and now - hit[0] < 3600:
+                    data, ctype = hit[1], hit[2]
+                else:
+                    hit = None
+            if hit is None:
+                try:
+                    req = urllib.request.Request(
+                        raw, headers={"User-Agent": NETEASE_UA})
+                    opener = urllib.request.build_opener(
+                        urllib.request.ProxyHandler({}))
+                    with opener.open(req, timeout=30) as resp:
+                        data = resp.read()
+                        ctype = resp.headers.get(
+                            "Content-Type", "image/jpeg")
+                    with _pic_cache_lock:
+                        if len(_pic_cache) > 200:
+                            _pic_cache.clear()
+                        _pic_cache[key] = (now, data, ctype)
+                except Exception as e:
+                    print(f"[pic] {e}")
+                    self._send(502, {"error": "fetch failed"})
+                    return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
         else:
             self._send(404, {"error": "not found"})
 

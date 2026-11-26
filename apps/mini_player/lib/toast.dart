@@ -1,22 +1,24 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-/// 统一提示弹窗（v2.9.41 重做）：屏幕下方悬浮的**深色圆角胶囊**，
-/// 浮在内容之上（Overlay），不占布局、不带白色横条背景——替代之前
-/// 的 Material SnackBar（用户反馈「最下方的白色弹窗太丑」）。
+/// 统一提示弹窗（v2.9.60 三改）：毛玻璃深色卡片——iOS 风格 blur 背景、
+/// 左侧状态图标（成功绿/信息紫）、操作按钮胶囊化，替代旧纯黑胶囊
+/// （用户多次反馈「底部胶囊不美观」）。
 ///
 /// 调用方式不变：
 ///   showAppToast(context, '已删除「xxx」');
-/// 带操作按钮（如撤销）时用 [action]（Overlay 版手动计时收场）。
+///   showAppToast(context, '已连接服务器', kind: AppToastKind.success);
+/// 带操作按钮（如撤销/重试）时用 [actionLabel]+[onAction]。
 ///
-/// 保留历史铁律：SnackBar 时代的「弹窗挂几十秒不消失」根因是 duration
-/// 计时被打断——Overlay 版自己起 Timer，超时无论发生什么强收，天然免疫。
+/// 保留历史铁律：Overlay 版自带 Timer 硬超时，弹窗不会挂几十秒不消失。
 void showAppToast(
   BuildContext context,
   String message, {
   VoidCallback? onAction,
   String actionLabel = '撤销',
+  AppToastKind kind = AppToastKind.info,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
@@ -35,14 +37,15 @@ void showAppToast(
     builder: (ctx) => Positioned(
       left: 0,
       right: 0,
-      bottom: 120, // 悬在底部操作区上方，不贴屏幕底边
+      bottom: 110, // 悬在底部操作区上方，不贴屏幕底边
       child: IgnorePointer(
         ignoring: false,
         child: SafeArea(
-          minimum: const EdgeInsets.symmetric(horizontal: 32),
-          child: _ToastPill(
+          minimum: const EdgeInsets.symmetric(horizontal: 40),
+          child: _ToastCard(
             controller: controller,
             message: message,
+            kind: kind,
             actionLabel: hasAction ? actionLabel : null,
             onAction: () {
               dismiss();
@@ -55,52 +58,55 @@ void showAppToast(
   );
 
   overlay.insert(entry);
-  // 硬超时兜底：普通提示 2.6s 自动收；带撤销按钮的给 5s（够点）
-  Timer(Duration(milliseconds: hasAction ? 5000 : 2600), dismiss);
+  // 硬超时兜底：普通提示 2.8s 自动收；带按钮的给 5s（够点）
+  Timer(Duration(milliseconds: hasAction ? 5000 : 2800), dismiss);
 }
 
-/// 给 pill 内部淡入/淡出动画用的开关。
+/// 提示类型：决定左侧图标与配色。
+enum AppToastKind { info, success }
+
+/// 给卡片内部淡入/淡出动画用的开关。
 class _ToastEntryController {
   bool dismissed = false;
 }
 
-/// 深色圆角胶囊（半透明黑 + 细白描边），淡入弹出 + 超时前淡出。
-class _ToastPill extends StatefulWidget {
+/// 毛玻璃提示卡片：模糊背景 + 状态图标 + 操作胶囊按钮。
+class _ToastCard extends StatefulWidget {
   final _ToastEntryController controller;
   final String message;
+  final AppToastKind kind;
   final String? actionLabel;
   final VoidCallback? onAction;
-  const _ToastPill({
+  const _ToastCard({
     required this.controller,
     required this.message,
+    required this.kind,
     this.actionLabel,
     this.onAction,
   });
 
   @override
-  State<_ToastPill> createState() => _ToastPillState();
+  State<_ToastCard> createState() => _ToastCardState();
 }
 
-class _ToastPillState extends State<_ToastPill>
+class _ToastCardState extends State<_ToastCard>
     with SingleTickerProviderStateMixin {
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 220),
+    duration: const Duration(milliseconds: 260),
   );
 
   @override
   void initState() {
     super.initState();
     _anim.forward();
-    // 收场前先淡出（留 220ms 动画时间）：由 holder 在 remove 前触发不了
-    // （entry.remove 是同步的），这里用 dismissed 标记 + 反向动画后插除——
-    // 简化：超时 dismiss 前先调 controller 的淡出回调
+    // 收场前先淡出（留 260ms 动画时间）
     _armFadeOut();
   }
 
   void _armFadeOut() {
-    final total = widget.actionLabel != null ? 5000 : 2600;
-    Timer(Duration(milliseconds: total - 220), () {
+    final total = widget.actionLabel != null ? 5000 : 2800;
+    Timer(Duration(milliseconds: total - 260), () {
       if (widget.controller.dismissed) return;
       if (mounted) _anim.reverse();
     });
@@ -112,62 +118,117 @@ class _ToastPillState extends State<_ToastPill>
     super.dispose();
   }
 
+  (IconData, Color, Color) get _visual => switch (widget.kind) {
+        // success：绿色圆标 + 对勾；info：紫色圆标 + 信息符
+        AppToastKind.success => (
+            Icons.check_rounded,
+            const Color(0xFF34C77B),
+            const Color(0xFF223528),
+          ),
+        AppToastKind.info => (
+            Icons.info_outline_rounded,
+            const Color(0xFF9F8CFF),
+            const Color(0xFF2B2740),
+          ),
+      };
+
   @override
   Widget build(BuildContext context) {
+    final (icon, accent, iconBg) = _visual;
     return FadeTransition(
       opacity: CurvedAnimation(parent: _anim, curve: Curves.easeOut),
       child: SlideTransition(
         position: Tween<Offset>(
-          begin: const Offset(0, 0.35),
+          begin: const Offset(0, 0.5),
           end: Offset.zero,
-        ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic)),
+        ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutBack)),
         child: Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xE6222222), // 90% 不透明深灰
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-              boxShadow: const [
-                BoxShadow(
-                    color: Colors.black45, blurRadius: 16, offset: Offset(0, 4)),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    widget.message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13.5,
-                      height: 1.3,
-                    ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                decoration: BoxDecoration(
+                  color: const Color(0xCC1C1C20), // 80% 不透明近黑
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.10),
                   ),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xD126262C), Color(0xB819191D)],
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black54,
+                      blurRadius: 24,
+                      offset: Offset(0, 6),
+                    ),
+                  ],
                 ),
-                if (widget.actionLabel != null) ...[
-                  const SizedBox(width: 12),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onAction,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 4, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 左侧状态圆标
+                    Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Icon(icon, size: 16, color: accent),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
                       child: Text(
-                        widget.actionLabel!,
+                        widget.message,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: Color(0xFFB39DFF),
+                          color: Color(0xFFF2F2F5),
                           fontSize: 13.5,
-                          fontWeight: FontWeight.bold,
+                          height: 1.35,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ],
+                    if (widget.actionLabel != null) ...[
+                      const SizedBox(width: 12),
+                      // 操作按钮：实色小胶囊（不再是裸文字）
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onAction,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.55),
+                            ),
+                          ),
+                          child: Text(
+                            widget.actionLabel!,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -175,4 +236,3 @@ class _ToastPillState extends State<_ToastPill>
     );
   }
 }
-
