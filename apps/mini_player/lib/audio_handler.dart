@@ -232,6 +232,11 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         }
       } catch (_) {}
     }
+    // v2.9.62 失败归因修复：localPath != null 只说明「有本地文件」，
+    // 不代表本次失败来自本地——在线拉流分支抛错时 localPath 仍是
+    // 非 null，曾把网络失败误报成「本地文件读取失败」。用实际播放
+    // 来源标记归因。
+    bool playedFromLocal = false;
     try {
       if (localPath != null) {
         // v2.9.51：本地文件存在但加载失败（文件损坏/IO 竞态）时不再直接
@@ -239,6 +244,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         // 下面的在线拉流分支（在线时重新下载，离线时查 LockCaching 缓存）。
         try {
           await player.setFilePath(localPath);
+          playedFromLocal = true;
         } catch (_) {
           try {
             File(localPath).deleteSync();
@@ -324,7 +330,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         return;
       }
       playError.value =
-          '「${song.title}」播放失败（${_playFailReason(e, hasLocal: localPath != null)}）';
+          '「${song.title}」播放失败（${_playFailReason(e, hasLocal: playedFromLocal)}）';
     }
   }
 

@@ -41,6 +41,8 @@ ORDER_FILE = ROOT / "temp" / "server_order.json"
 # job registry: id -> {name, state}; 完成时间戳（GC 用）
 _jobs: dict[str, dict] = {}
 _job_done_at: dict[str, float] = {}
+# v2.9.62: downloading job 最后一次进度时间（僵尸回收用）
+_job_touch: dict[str, float] = {}
 _lock = threading.Lock()
 # v2.9.55: gd pic_id -> resolved netease CDN URL cache (search-path backfill)
 _gd_pic_cache: dict[str, str] = {}
@@ -959,6 +961,7 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
             if key in _jobs:
                 _jobs[key]["dl"] = done
                 _jobs[key]["total"] = total
+                _job_touch[key] = time.time()
 
     tried = set()
     last_err = "所有音源均无可用的完整版"
@@ -968,6 +971,10 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
         if src in tried:
             continue
         tried.add(src)
+        # v2.9.62：每个源开试时刷 touch——某源解析/下载慢（数十秒无字节）
+        # 不该被僵尸回收器误杀
+        with _lock:
+            _job_touch[key] = time.time()
         try_pick = pick if src == provider else None
         if src == "jay":
             # jay 源不走 ingest（ctfile zip/单曲直链特殊流程）；
@@ -1053,6 +1060,36 @@ def _download_via(provider: str, pick: dict, key: str, prog_name: str):
     return None
 
 
+def _download_via_alias(app_key: str, key: str, provider: str, pick: dict):
+    """v2.9.62：qq 点单走聚合源时的别名 job 包装——进度/终态同时写
+    app 可见的 key（qq:<mid>）与内部 gd key，App 轮询 /status 才能看到。"""
+    try:
+        dest = _download_via(provider, pick, app_key, pick.get("_prog_name")
+                             or f"{pick['title']} - {pick['artist']}")
+        with _lock:
+            for k in {app_key, key}:
+                if k in _jobs:
+                    _jobs[k]["state"] = "done" if dest else "failed"
+                    _jobs[k].pop("dl", None)
+                    _jobs[k].pop("total", None)
+                    _job_done_at[k] = time.time()
+                else:
+                    _jobs[k] = {"name": f"{pick['title']} - {pick['artist']}",
+                                "state": "done" if dest else "failed"}
+                    _job_done_at[k] = time.time()
+        if dest:
+            _trigger_scan()
+    except Exception as e:
+        print(f"[job {app_key}] error: {e}")
+        with _lock:
+            for k in {app_key, key}:
+                if k in _jobs:
+                    _jobs[k]["state"] = "failed"
+                    _jobs[k].pop("dl", None)
+                    _jobs[k].pop("total", None)
+                    _job_done_at[k] = time.time()
+
+
 def _run_download(provider: str, pick: dict):
     key = _job_key(provider, pick["id"])
     prog_name = f"{pick['title']} - {pick['artist']}"
@@ -1080,14 +1117,26 @@ def _run_download(provider: str, pick: dict):
 
 
 def _gc_jobs():
-    """终态任务保留 90 秒后清除：避免"已下载"对号永远挂着（文件删了重搜还对号）。"""
+    """终态任务保留 90 秒后清除；僵尸 downloading（5 分钟无进度——下载线程
+    已死但 job 槽还挂着）标 failed：否则 App 永远转圈、重提交被 already 挡。"""
     with _lock:
+        now = time.time()
         stale = [k for k, v in _jobs.items()
                  if v["state"] in ("done", "failed")
-                 and time.time() - _job_done_at.get(k, 0) > 90]
+                 and now - _job_done_at.get(k, 0) > 90]
         for k in stale:
             _record_history(k, _jobs.pop(k))
             _job_done_at.pop(k, None)
+        # 僵尸 downloading 回收（v2.9.62）
+        for k, v in _jobs.items():
+            if v["state"] == "downloading":
+                last = _job_touch.get(k)
+                if last is None or now - last > 300:
+                    v["state"] = "failed"
+                    v["error"] = "下载超时无进度（任务已回收，可重新提交）"
+                    v.pop("dl", None)
+                    v.pop("total", None)
+                    _job_done_at[k] = now
 
 
 # 下载历史（v2.9.34「最近下载」页数据源）：终态 job 落盘持久化，
@@ -1721,12 +1770,18 @@ class Handler(BaseHTTPRequestHandler):
                             pick = dict(r)
                             break
                 key = _job_key("gdstudio", str(pick["id"]))
+                # v2.9.62 关键修复：App 端按点单行 key=qq:<mid> 轮询 /status，
+                # 之前 job 只注册在 gdstudio:<gid> 下——App 的 key 永远查不到
+                # => 永远转圈、无失败提示（用户「搜索页卡死」根因）。
+                # 现在 job 以 app key（qq:<mid>）注册，真实下载线程写同一槽。
+                app_key = f"qq:{song_id}"
                 with _lock:
-                    if key in _jobs and _jobs[key]["state"] == "downloading":
-                        self._send(200, {"ok": True, "already": True})
-                        return
-                    _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
-                threading.Thread(target=_run_download, args=("gdstudio", pick), daemon=True).start()
+                    for k in (app_key, key):
+                        if k in _jobs and _jobs[k]["state"] == "downloading":
+                            self._send(200, {"ok": True, "already": True})
+                            return
+                    _jobs[app_key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
+                threading.Thread(target=_download_via_alias, args=(app_key, key, "gdstudio", pick), daemon=True).start()
                 self._send(200, {"ok": True, "via": "gdstudio"})
             except Exception as e:
                 self._send(500, {"error": f"qq->gd download failed: {e}"})
