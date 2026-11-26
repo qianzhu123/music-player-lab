@@ -1673,7 +1673,19 @@ class Handler(BaseHTTPRequestHandler):
             req_title = (body.get("title") or "").strip()
             req_artist = (body.get("artist") or "").strip()
             try:
-                gd_results = ingest.PROVIDERS["gdstudio"]["search"](kw, 20)
+                # v2.9.61：聚合源搜索偶发 SSL EOF（实测 1/3 概率）——
+                # 直接 500 会让 App 把整个点单标成"提交失败"。
+                # 服务端先重试 3 次（间隔 1s），大幅降低偶发失败率。
+                gd_results = None
+                for _try in range(3):
+                    try:
+                        gd_results = ingest.PROVIDERS["gdstudio"]["search"](kw, 20)
+                        break
+                    except Exception as e:
+                        if _try == 2:
+                            raise
+                        print(f"[qq->gd] search try {_try+1} failed: {e}")
+                        time.sleep(1)
                 if not gd_results:
                     self._send(404, {"error": "aggregator found nothing for: " + kw})
                     return

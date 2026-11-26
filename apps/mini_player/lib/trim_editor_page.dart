@@ -51,7 +51,8 @@ class _TrimEditorPageState extends State<TrimEditorPage> {
   Future<void> _load() async {
     String? path;
     try {
-      if (await OfflineStore.exists(_song.id)) path = await OfflineStore.pathOf(_song.id);
+      path = await OfflineStore.pathOfSmart(_song.id,
+          title: _song.title, artist: _song.artist);
     } catch (_) {}
     try {
       Duration? d;
