@@ -2,7 +2,7 @@
 """Jay provider: Jay Chou catalog from sxcool1024/Jay (GitHub Pages + ctfile).
 
 Protocol chain (verified e2e 2026-11):
-  1. GET  urlapi.ctfile.com/api/v2/captcha/altcha?captcha_action=share_passcode
+  1. GET  api.ctfile.com/url/captcha/altcha?captcha_action=share_passcode
      -> {parameters:{algorithm PBKDF2/SHA-256, cost, keyLength, keyPrefix, nonce, salt}, signature}
   2. PoW: password = nonce_bytes + 4-byte big-endian counter, salt = salt_bytes,
      PBKDF2-HMAC-SHA256(iterations=cost, dklen=keyLength); find counter whose
@@ -11,10 +11,10 @@ Protocol chain (verified e2e 2026-11):
                           "solution":{counter,derivedKey,time:elapsed_seconds}})
      (full format only; compact tokens rejected with captcha_invalid; fresh
      challenge per request or captcha_expired)
-  4. GET /api/v2/resource?kind=file&id=<uid-fid-chk>&folder_id=0&fk=&passcode=1024
+  4. GET /url/resource?kind=file&id=<uid-fid-chk>&folder_id=0&fk=&passcode=1024
      &type_id=0&altcha_token=... -> file meta (verifycode, file_chk, start_time,
      wait_seconds) + access_pass
-  5. POST /api/v2/download {context:{id:"<uid-fid-chk>" (string), kind:"file",
+  5. POST /url/download {context:{id:"<uid-fid-chk>" (string), kind:"file",
      passcode:"1024", folder_id:"0", fk:"", type_id:"0", access_pass}, app:"web",
      verifycode, original_file:{file_id,userid,file_chk,start_time,wait_seconds}}
      -> downurl (Range-capable, guest speed 30KB/s)
@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "tools" / "jay_catalog.json"
 CACHE = ROOT / "jay_cache"
 
+_CTFILE_API = "https://api.ctfile.com/url"
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 _PASSCODE = "1024"
 _FFMPEG = "ffmpeg"
@@ -104,7 +105,7 @@ def _call(url: str, body=None, timeout: int = 30):
 
 def _altcha_token() -> str:
     """Fresh challenge + PoW + full-format token, one connection window."""
-    chal = _call("https://urlapi.ctfile.com/api/v2/captcha/altcha"
+    chal = _call(f"{_CTFILE_API}/captcha/altcha"
                  "?captcha_action=share_passcode")
     p = chal["parameters"]
     nonce = bytes.fromhex(p["nonce"])
@@ -135,7 +136,7 @@ def ctfile_downurl(file_link: str) -> dict | None:
     fid = m.group(1)
     q = ("kind=file&id=" + fid + "&folder_id=0&fk=&passcode=" + _PASSCODE
          + "&type_id=0&altcha_token=" + urllib.parse.quote(_altcha_token()))
-    res = _call("https://urlapi.ctfile.com/api/v2/resource?" + q)
+    res = _call(f"{_CTFILE_API}/resource?{q}")
     if res.get("code") != 200:
         print(f"[jay] resource failed: {res}")
         return None
@@ -149,7 +150,7 @@ def ctfile_downurl(file_link: str) -> dict | None:
                               "file_chk": f["file_chk"],
                               "start_time": f["start_time"],
                               "wait_seconds": f["wait_seconds"]}}
-    r = _call("https://urlapi.ctfile.com/api/v2/download", body, timeout=20)
+    r = _call(f"{_CTFILE_API}/download", body, timeout=20)
     if r.get("code") != 200 or not r.get("data", {}).get("downurl"):
         print(f"[jay] download failed: {r}")
         return None
@@ -622,71 +623,58 @@ def _zip_cue_index(zf) -> dict[str, tuple[float, float]]:
     return cues
 
 
-def _extract_track(zip_path: Path, dirname: str, title: str, out_dir: Path,
-                   meta: dict) -> Path | None:
-    """Extract matching track from zip, convert to 320k mp3, tag, return dest.
-    Handles both per-track files and single-WAV+CUE disc images."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+_TRACK_NUMBER = re.compile(r"\[(\d+)\]$|^(?:music)?(\d+)(?=[.、 _-]|$)", re.I)
+_AUDIO_SUFFIXES = {".wav", ".ape", ".flac", ".mp3", ".ogg", ".m4a"}
+
+
+def _find_album_track(zf, title: str):
+    """Choose an audio member and an optional cue span using the album track list."""
     want = _norm(title)
-    dest = out_dir / f"周杰伦 - {sanitize(title)}.mp3"
+    audio = [name for name in zf.namelist()
+             if Path(name).suffix.lower() in _AUDIO_SUFFIXES]
+    numbers = {int(no) for no, name in _zip_track_index(zf).items()
+               if _norm(name) == want}
+    for name in audio:
+        match = _TRACK_NUMBER.search(Path(name).stem)
+        if match and int(match.group(1) or match.group(2)) in numbers:
+            return name, None
+
+    cues = _zip_cue_index(zf) if len(audio) == 1 else {}
+    if cues and len(cues) > 1:
+        if len(numbers) == 1 and (span := cues.get(str(next(iter(numbers))))):
+            return audio[0], span
+        return None, None
+
+    for name in audio:
+        stem = Path(name).stem
+        if _norm(stem) == want or _norm(_clean_title(stem)) == want:
+            return name, None
+    return None, None
+
+
+def _extract_track(zip_path: Path, title: str, out_dir: Path, meta: dict) -> Path | None:
+    """Extract a track from a local album zip."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            return _extract_album_member(zf, title, out_dir, meta)
+    except (OSError, zipfile.BadZipFile) as error:
+        print(f"[jay] zip extraction failed: {error}")
+        return None
+
+
+def _extract_album_member(zf, title: str, out_dir: Path, meta: dict) -> Path | None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / f"\u5468\u6770\u4f26 - {sanitize(title)}.mp3"
     if dest.exists():
         return dest
-    import zipfile
-    try:
-        zf = zipfile.ZipFile(zip_path)
-    except Exception as e:
-        print(f"[jay] zip open failed: {e}")
-        return None
-    member = None
-    for name in zf.namelist():
-        base = name.rsplit("/", 1)[-1]
-        stem = re.sub(r"\.[a-z0-9]+$", "", base, flags=re.I)
-        if _norm(stem) == want:
-            member = name
-            break
-    num_map = None
-    if member is None:
-        # loose match: title contained in stem
-        for name in zf.namelist():
-            base = name.rsplit("/", 1)[-1]
-            if want and want in _norm(base.rsplit("/", 1)[-1]):
-                member = name
-                break
-    if member is None:
-        # generic numbered filenames: map via list.txt (track order == catalog order)
-        num_map = _zip_track_index(zf)
-        rev = {_norm(t): int(n) for n, t in num_map.items()}
-        audio = [n for n in zf.namelist()
-                 if re.search(r"\.(wav|ape|flac|mp3|ogg|m4a)$", n, re.I)]
-        if want in rev:
-            no = rev[want]
-            member = next((n for n in audio
-                           if re.search(rf"\[{no}\]\.[a-z0-9]+$", n, re.I)
-                           or re.search(rf"\[{no:02d}\]\.[a-z0-9]+$", n, re.I)),
-                          None)
-        if member is None:
-            # fallback: numbered audio files, match number (zero-pad agnostic)
-            for n in audio:
-                stem = n.rsplit("/", 1)[-1]
-                m = re.search(r"\[(\d+)\]", stem) or re.search(r"(\d+)\.", stem)
-                if m:
-                    t = num_map.get(m.group(1)) or num_map.get(
-                        m.group(1).zfill(2))
-                    if t and _norm(t) == want:
-                        member = n
-                        break
-        if member is None and len(audio) == 1:
-            # single-WAV disc image: whole album in one file, split by cue
-            no = rev.get(want)
-            if no is not None:
-                span = _zip_cue_index(zf).get(str(no))
-                if span:
-                    print(f"[jay] cue split: track {no} {span[0]:.2f}-{span[1] or 'end'}")
-                    return _extract_cue_span(zf, audio[0], span, title, out_dir,
-                                             meta, dest)
+    member, span = _find_album_track(zf, title)
     if member is None:
         print(f"[jay] track not found in zip: {title}")
         return None
+    if span is not None:
+        return _extract_cue_span(zf, member, span, title, out_dir, meta, dest)
     print(f"[jay] zip member: {member}")
     tmp = out_dir / f"_jay_tmp_{os.getpid()}_{sanitize(title)}{Path(member).suffix}"
     with zf.open(member, pwd=_PASSCODE.encode()) as src, open(tmp, "wb") as dst:
@@ -753,7 +741,6 @@ def _extract_cue_span(zf, member: str, span: tuple[float, float],
 
 def jay_download_album_track(pick: dict, out_dir: Path, on_progress=None) -> Path | None:
     """Full album-track pipeline: zip cache -> extract -> convert -> tag."""
-    _, dirname, title = pick["id"].split("|", 1)[0].split(":", 1)[1], "", ""
     # parse id "a:<dirname>|<title>"
     body = pick["id"][2:]
     dirname, title = body.split("|", 1)
@@ -774,7 +761,7 @@ def jay_download_album_track(pick: dict, out_dir: Path, on_progress=None) -> Pat
     meta = {"title": title, "artist": "周杰伦",
             "album": entry.get("album", ""),
             "cover": _album_cover_url(title, entry.get("album", ""))}
-    dest2 = _extract_track(zip_path, dirname, title, out_dir, meta)
+    dest2 = _extract_track(zip_path, title, out_dir, meta)
     if dest2:
         _save_lrc(dest2, title)
     return dest2
