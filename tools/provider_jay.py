@@ -167,37 +167,52 @@ def http_download(url: str, dest: Path, on_progress=None, size_hint: int = 0) ->
     total = size_hint or None
     if size_hint and done >= size_hint:
         return done
-    for attempt in range(100):
+    failures = 0
+    while failures < 100:
         try:
             headers = {"User-Agent": _UA}
-            if done:
-                headers["Range"] = f"bytes={done}-"
+            end = min(done + 8 * 1024 * 1024, total) - 1 if total else None
+            if end is not None or done:
+                headers["Range"] = f"bytes={done}-{end if end is not None else ''}"
             req = urllib.request.Request(url, headers=headers)
-            resp = urllib.request.urlopen(req, timeout=120)
-            if resp.status not in (200, 206):
-                raise OSError(f"HTTP {resp.status}")
-            if not total:
-                cl = int(resp.headers.get("Content-Length") or 0)
-                if cl:
-                    total = cl + done if resp.status == 206 else cl
-            with open(dest, "ab" if (done and resp.status == 206) else "wb") as fh:
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    done += len(chunk)
-                    if on_progress:
-                        try:
-                            on_progress(done, total)
-                        except Exception:
-                            pass
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                if resp.status == 206:
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",
+                                         resp.headers.get("Content-Range", ""))
+                    if not match:
+                        raise OSError("Invalid Content-Range")
+                    start, response_end, size = map(int, match.groups())
+                    if start != done or (total and total != size) or not start <= response_end < size:
+                        raise OSError("Unexpected download range")
+                    total = size
+                elif resp.status == 200:
+                    done = 0
+                    total = size_hint or int(resp.headers.get("Content-Length") or 0) or None
+                    response_end = total - 1 if total else None
+                else:
+                    raise OSError(f"HTTP {resp.status}")
+
+                with open(dest, "ab" if done else "wb") as fh:
+                    while chunk := resp.read(256 * 1024):
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if on_progress:
+                            try:
+                                on_progress(done, total)
+                            except Exception:
+                                pass
+                if response_end is not None and done != response_end + 1:
+                    raise OSError(f"Incomplete response at {done}/{response_end + 1}")
+                if resp.status == 206 and done < total:
+                    failures = 0
+                    continue
             if not total or done >= total:
                 return done
             # short read: loop back and resume
-            print(f"[jay] short read at {done}/{total}, retrying")
+            raise OSError(f"Short read at {done}/{total}")
         except Exception as e:
-            print(f"[jay] download attempt {attempt} failed at {done}: {e}")
+            failures += 1
+            print(f"[jay] download attempt {failures} failed at {done}: {e}")
             time.sleep(5)
     raise OSError(f"download kept failing after retries ({done} bytes)")
 
