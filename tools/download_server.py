@@ -616,6 +616,30 @@ def _norm_txt(s: str) -> str:
     return re.sub(r"[\s（）()【】\[\]''\"\"·]+", "", (s or "").lower())
 
 
+_VERSION_QUALIFIER = re.compile(
+    r"live|ver\.?|version|remaster|remix|cover|acoustic|demo|"
+    r"inst|karaoke|edit|mix|钢琴|吉他|伴奏|翻唱|女声|男声|现场|"
+    r"演唱会|纯音乐|版|演出", re.I)
+_BRACKETED_TEXT = re.compile(r"（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]")
+
+
+def _track_text(value: str) -> str:
+    return _norm_txt(_BRACKETED_TEXT.sub(
+        lambda match: match[0] if _VERSION_QUALIFIER.search(match[0]) else "",
+        value or ""))
+
+
+def _track_identity(track: dict) -> tuple[str, frozenset[str]]:
+    artists = re.split(r"[,/&,、，]", track.get("artist") or "")
+    return (_track_text(track.get("title") or ""),
+            frozenset(filter(None, map(_track_text, artists))))
+
+
+def _same_track(requested: dict, candidate: dict) -> bool:
+    title, artists = _track_identity(requested)
+    return bool(title and artists and (title, artists) == _track_identity(candidate))
+
+
 def _shares_any_char(a: str, b: str) -> bool:
     """True if the two normalized strings share at least one character.
     Used by the translated-title tier in _quality_score: a foreign title
@@ -995,168 +1019,74 @@ def qq_playlist_tracks(pid: str, dirid: str = "0") -> list[dict]:
     return out
 
 
-def _download_via(provider: str, pick: dict, key: str, prog_name: str):
-    """单源下载 + 失败换源重试：listen 解不出直链/下载失败时，
-    按原 pick 的标题+歌手重新评分搜索其他源，逐个试到成功。
-    返回 dest 或 None（全部源失败）。"""
-    def _prog(done: int, total):
+def _download_via(provider: str, pick: dict, key: str):
+    """Try the selected track, then use matching recordings from other sources."""
+    def progress(done: int, total):
         with _lock:
             if key in _jobs:
                 _jobs[key]["dl"] = done
                 _jobs[key]["total"] = total
                 _job_touch[key] = time.time()
 
-    tried = set()
-    last_err = "所有音源均无可用的完整版"
-    order = [provider] + [s for s in ("jay", "kuwo", "eapi", "migu", "netease",
-                                      "gdstudio") if s != provider]
-    for src in order:
-        if src in tried:
-            continue
-        tried.add(src)
-        # v2.9.62：每个源开试时刷 touch——某源解析/下载慢（数十秒无字节）
-        # 不该被僵尸回收器误杀
+    order = ("gdstudio", "jay", "kuwo", "eapi", "migu", "netease")
+    if provider != "qq":
+        order = (provider, *(source for source in order if source != provider))
+    query = f"{pick['title']} {pick['artist']}".strip()
+    search_title = _BRACKETED_TEXT.sub(
+        lambda match: match[0] if _VERSION_QUALIFIER.search(match[0]) else "",
+        pick["title"]).strip()
+    search_artist = _BRACKETED_TEXT.sub("", pick["artist"]).strip()
+    search_query = f"{search_title} {search_artist}".strip()
+
+    for source in order:
         with _lock:
             _job_touch[key] = time.time()
-        try_pick = pick if src == provider else None
-        if src == "jay":
-            # jay 源不走 ingest（ctfile zip/单曲直链特殊流程）；
-            # 换源进来时按标题重新搜 jay 目录
-            if try_pick is None:
-                try:
-                    hits = provider_jay.jay_search(
-                        f"{pick.get('title', '')} {pick.get('artist', '')}", 5)
-                except Exception:
-                    continue
-                want_t = _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
-                                          pick.get("title") or "").strip())
-                try_pick = next(
-                    (r for r in hits
-                     if _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
-                                         r.get("title") or "").strip()) == want_t),
-                    None)
-            if try_pick is None:
-                continue
-            try:
-                if try_pick["id"].startswith("s:"):
-                    dest = provider_jay.jay_download_single(try_pick, LIB,
-                                                            on_progress=_prog)
-                else:
-                    dest = provider_jay.jay_download_album_track(try_pick, LIB,
-                                                                 on_progress=_prog)
-                if dest:
-                    print(f"[job {key}] saved via jay: {dest.name}")
-                    return dest
-            except Exception as e:
-                print(f"[job {key}] jay failed: {e}")
-            continue
-        if try_pick is None:
-            # 换源：重新搜同名曲，按评分挑最像的
-            kw = f"{pick.get('title', '')} {pick.get('artist', '')}".strip()
-            try:
-                results = ingest.PROVIDERS[src]["search"](kw, 20)
-            except Exception:
-                continue
-            if not results:
-                continue
-            want_t = _norm_txt(pick.get("title") or "")
-            # 歌手串的分隔符各源不一（","  "/"  "&"），按歌手名逐个比对
-            want_a_parts = [p for p in re.split(r"[,/&、]",
-                             _norm_txt(pick.get("artist") or "")) if p]
-            try_pick = None
-            for r in sorted(results, key=lambda r: _quality_score(kw, r), reverse=True):
-                t = re.sub(r"（[^）]*）|\([^)]*\)", "", r.get("title") or "").strip()
-                if _norm_txt(t) != want_t:
-                    continue
-                # 括号剥掉后同名 ≠ 可以下：KTV版伴奏/原唱标记都藏在括号里，
-                # 候选须整体过坏标记检查（否则会下到「晴天 (KTV版伴奏)」）
-                blob = _norm_txt((r.get("title") or "") + (r.get("artist") or ""))
-                if any(m.strip() and m.strip() in blob for m in _BAD_MARKS):
-                    continue
-                # 歌手也要对得上（cover 换人时不收）：主歌手名必须出现，
-                # 分隔符差异（,/、&）不拦。⚠️ 仿冒频道坑：「周杰伦音乐汇」
-                # 包含「周杰伦」——仅包含不行，须**全等**（或主歌手在多歌手
-                # 串里的某个分段上全等）才收。
-                ra = _norm_txt(r.get("artist") or "")
-                ra_parts = [p for p in re.split(r"[,/&、]", ra) if p]
-                if want_a_parts and want_a_parts[0] not in ra_parts:
-                    continue
-                try_pick = r
-                break
-            if try_pick is None:
-                continue
         try:
-            dest = ingest.download_one(try_pick, ingest.PROVIDERS[src], LIB,
-                                       on_progress=_prog)
+            if source == provider:
+                candidate = pick
+            else:
+                search = (provider_jay.jay_search if source == "jay"
+                          else ingest.PROVIDERS[source]["search"])
+                hits = search(search_query, 20)
+                matches = [track for track in hits if _same_track(pick, track)]
+                if not matches:
+                    continue
+                candidate = max(matches, key=lambda track: _quality_score(query, track))
+            if source == "jay":
+                download = (provider_jay.jay_download_single
+                            if candidate["id"].startswith("s:")
+                            else provider_jay.jay_download_album_track)
+                dest = download(candidate, LIB, on_progress=progress)
+            else:
+                dest = ingest.download_one(
+                    candidate, ingest.PROVIDERS[source], LIB, on_progress=progress)
             if dest:
-                print(f"[job {key}] saved via {src}: {dest.name}")
+                print(f"[job {key}] saved via {source}: {dest.name}")
                 return dest
-            last_err = f"{src}：无可用的完整音源"
-        except Exception as e:
-            print(f"[job {key}] {src} failed: {e}")
-            last_err = f"{src}：{e}"
-    # v2.9.34：把最后一个源的失败原因透出（/status 带 error 字段，
-    # app「最近下载」页展示给用户，不再只是干巴巴的 failed）
-    with _lock:
-        if key in _jobs:
-            _jobs[key]["error"] = str(last_err)[:200]
+        except Exception as error:
+            print(f"[job {key}] {source} failed: {error}")
     return None
 
 
-def _download_via_alias(app_key: str, key: str, provider: str, pick: dict):
-    """v2.9.62：qq 点单走聚合源时的别名 job 包装——进度/终态同时写
-    app 可见的 key（qq:<mid>）与内部 gd key，App 轮询 /status 才能看到。"""
+def _run_download(provider: str, pick: dict, key: str):
+    dest = None
     try:
-        dest = _download_via(provider, pick, app_key, pick.get("_prog_name")
-                             or f"{pick['title']} - {pick['artist']}")
-        with _lock:
-            for k in {app_key, key}:
-                if k in _jobs:
-                    _jobs[k]["state"] = "done" if dest else "failed"
-                    _jobs[k].pop("dl", None)
-                    _jobs[k].pop("total", None)
-                    _job_done_at[k] = time.time()
-                else:
-                    _jobs[k] = {"name": f"{pick['title']} - {pick['artist']}",
-                                "state": "done" if dest else "failed"}
-                    _job_done_at[k] = time.time()
+        dest = _download_via(provider, pick, key)
         if dest:
             _trigger_scan()
-    except Exception as e:
-        print(f"[job {app_key}] error: {e}")
+    except Exception as error:
+        print(f"[job {key}] error: {error}")
+        dest = None
+    finally:
         with _lock:
-            for k in {app_key, key}:
-                if k in _jobs:
-                    _jobs[k]["state"] = "failed"
-                    _jobs[k].pop("dl", None)
-                    _jobs[k].pop("total", None)
-                    _job_done_at[k] = time.time()
-
-
-def _run_download(provider: str, pick: dict):
-    key = _job_key(provider, pick["id"])
-    prog_name = f"{pick['title']} - {pick['artist']}"
-    try:
-        with _lock:
-            _jobs[key] = {"name": prog_name, "state": "downloading"}
-        dest = _download_via(provider, pick, key, prog_name)
-        with _lock:
-            _jobs[key]["state"] = "done" if dest else "failed"
-            _jobs[key].pop("dl", None)
-            _jobs[key].pop("total", None)
+            job = _jobs[key]
+            job["state"] = "done" if dest else "failed"
+            if dest is None:
+                job["error"] = "未找到与所选歌曲匹配的可下载音源"
+            job.pop("dl", None)
+            job.pop("total", None)
             _job_done_at[key] = time.time()
-        if dest:
-            # ⚠️ 下载幻觉坑（2026-11-19）：Scanner.ScheduleMinutes=0 全手动，
-            # 下载路径不触发扫描的话文件在盘上但 Navidrome 里没有——
-            # app 显示"下载成功+对号"，首页曲库却永远刷不出来。
-            _trigger_scan()
-    except Exception as e:
-        print(f"[job {key}] error: {e}")
-        with _lock:
-            _jobs[key]["state"] = "failed"
-            _jobs[key].pop("dl", None)
-            _jobs[key].pop("total", None)
-            _job_done_at[key] = time.time()
+            _job_touch.pop(key, None)
 
 
 def _gc_jobs():
@@ -1544,51 +1474,20 @@ class Handler(BaseHTTPRequestHandler):
             for r in out:
                 r["score"] = round(r.pop("_score"), 1)
                 r.pop("_qq_rank", None)  # 内部排序键，不外露
-            # v2.9.52：标记曲库已存在（归一化 title+artist 匹配）。
-            # 删除过的歌重搜时 app 端据此撤销 stale 对号、放行重新下载
-            # （此前本地 _doneBook 永久记账，删了歌对号还挂着无法重下）。
-            # v2.9.66：匹配口径改「剥括号内容」——qq 行带译名后缀
-            # '하루하루 (一天一天) / BIGBANG (빅뱅)'，_norm_txt 只剥括号
-            # 符号不剥内容，与曲库 '하루하루 / BIGBANG' 永不相等 →
-            # installed 恒 false → 用户反复点下载 → 服务端 dest.exists()
-            # 秒回 done → 「已下载入库」toast 无限循环（用户实锤）。
-            _QUALIFIER = re.compile(
-                r"live|ver\.?|version|remaster|remix|cover|acoustic|demo|"
-                r"inst|karaoke|edit|mix|钢琴|吉他|伴奏|翻唱|女声|男声|现场|"
-                r"演唱会|纯音乐|版|演出", re.I)
-
-            def _core_txt(s: str) -> str:
-                # 只剥译名类括号；限定词括号（Live/Remix/女声版…）保留，
-                # 否则 '(一天一天) (Live)' 会被剥成与录音室版同键 → 误标
-                # 已入库、用户点 Live 版放行不了（假阳性）。
-                s = re.sub(r"（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]",
-                           lambda m: " " if not _QUALIFIER.search(m.group(0))
-                           else m.group(0),
-                           (s or ""))
-                return _norm_txt(s)
-
             try:
-                # v2.9.66 补丁：不能用搜索词去 Navidrome 定向查——本地曲库
-                # 存的是原名（'하루하루'），搜索词是中文译名（'一天一天'）
-                # 时命中 0 条，have 恒空，installed 恒 false（实测复现）。
-                # 曲库仅百余首，直接全量拉取构建 have，与搜索词无关。
-                have = {
-                    _core_txt(f"{s.get('artist', '')} - {s.get('title', '')}")
-                    for s in _nav_search("", 1000)
-                }
-                for r in out:
-                    r["installed"] = (
-                        _core_txt(f"{r.get('artist', '')} - {r.get('title', '')}")
-                        in have
-                    )
-            except Exception as e:
-                print(f"[search installed-mark] {e}")
+                have = {_track_identity(song) for song in _nav_search("", 1000)}
+                for row in out:
+                    title, artists = _track_identity(row)
+                    row["installed"] = bool(title and artists and (title, artists) in have)
+            except Exception as error:
+                print(f"[search installed-mark] {error}")
             self._send(200, {"results": out})
         elif u.path == "/status":
             _gc_jobs()
             with _lock:
                 self._send(200, {"jobs": [
                     {"key": k, "name": v["name"], "state": v["state"],
+                     "title": v.get("title"), "artist": v.get("artist"),
                      **({"dl": v["dl"], "total": v["total"]}
                         if "dl" in v and v.get("total") else {}),
                      **({"error": v["error"]} if v.get("error") else {})}
@@ -1774,7 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, {"error": str(e)})
             return
-        if self.path != "/download":
+        if self.path not in ("/download", "/download/selected"):
             self._send(404, {"error": "not found"})
             return
         try:
@@ -1782,194 +1681,62 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send(400, {"error": "bad json"})
             return
-        provider, song_id = body.get("provider"), str(body.get("id", ""))
-        if provider == "qq":
-            # QQ 来源：跳过搜索（mid 无法在 PROVIDERS 里搜），
-            # 直接按 kw 转聚合源挑同名曲下载。
-            # v2.9.59：App 会随 POST 带上点单行的 title/artist——用它们
-            # 打分挑聚合源最优行，替代旧「gd_results[0] + kw 包含启发式」
-            # （曾把 BIGBANG 的点单下成聚合源第一行 TF家族 Severus 翻唱）。
-            kw = body.get("kw", "")
-            req_title = (body.get("title") or "").strip()
-            req_artist = (body.get("artist") or "").strip()
-            try:
-                # v2.9.61：聚合源搜索偶发 SSL EOF（实测 1/3 概率）——
-                # 直接 500 会让 App 把整个点单标成"提交失败"。
-                # 服务端先重试 3 次（间隔 1s），大幅降低偶发失败率。
-                gd_results = None
-                for _try in range(3):
-                    try:
-                        gd_results = ingest.PROVIDERS["gdstudio"]["search"](kw, 20)
-                        break
-                    except Exception as e:
-                        if _try == 2:
-                            raise
-                        print(f"[qq->gd] search try {_try+1} failed: {e}")
-                        time.sleep(1)
-                if not gd_results:
-                    self._send(404, {"error": "aggregator found nothing for: " + kw})
-                    return
-                if req_title:
-                    # 评分口径与 /search 一致：点单 artist 拼进 kw 让
-                    # 歌手命中参与打分；点单 title 先清洗括号注记。
-                    kw_for_score = " ".join(
-                        x for x in (req_title, req_artist) if x)
-                    req_title_clean = re.sub(r"（[^）]*）|\([^)]*\)", "",
-                                             req_title).strip()
-                    req_title_n = _norm_txt(req_title_clean)
-
-                    def _pick_score(r: dict) -> float:
-                        s = _quality_score(kw_for_score, r)
-                        t_n = _norm_txt(re.sub(
-                            r"（[^）]*）|\([^)]*\)", "",
-                            r.get("title") or "").strip())
-                        if req_title_n and t_n == req_title_n:
-                            s += 400  # 与点单行标题全等：一锤定音
-                        elif req_title_n and req_title_n in t_n:
-                            s += 200
-                        return s
-
-                    pick = max(gd_results, key=_pick_score)
-                else:
-                    # 旧客户端（无 title）：保留 kw 包含启发式兜底
-                    pick = dict(gd_results[0])
-                    kw_l = kw.lower()
-                    for r in gd_results:
-                        t = (r.get("title") or "").lower()
-                        if t and (t in kw_l or kw_l in t
-                                  or t.split("（")[0] in kw_l):
-                            pick = dict(r)
-                            break
-                key = _job_key("gdstudio", str(pick["id"]))
-                # v2.9.62 关键修复：App 端按点单行 key=qq:<mid> 轮询 /status，
-                # 之前 job 只注册在 gdstudio:<gid> 下——App 的 key 永远查不到
-                # => 永远转圈、无失败提示（用户「搜索页卡死」根因）。
-                # 现在 job 以 app key（qq:<mid>）注册，真实下载线程写同一槽。
-                app_key = f"qq:{song_id}"
-                with _lock:
-                    for k in (app_key, key):
-                        if k in _jobs and _jobs[k]["state"] == "downloading":
-                            self._send(200, {"ok": True, "already": True})
-                            return
-                    _jobs[app_key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
-                threading.Thread(target=_download_via_alias, args=(app_key, key, "gdstudio", pick), daemon=True).start()
-                self._send(200, {"ok": True, "via": "gdstudio"})
-            except Exception as e:
-                self._send(500, {"error": f"qq->gd download failed: {e}"})
-            return
-        if provider == "jay":
-            # jay 源：id 即目录索引键（s:<fid> / a:<dir>|<title>），无需 re-search
-            try:
-                hit = provider_jay.jay_search(body.get("kw", ""), 20)
-            except Exception as e:
-                self._send(500, {"error": f"jay search failed: {e}"})
-                return
-            pick = next((r for r in hit if r["id"] == song_id), None)
-            if pick is None:
-                self._send(404, {"error": "song not found in jay catalog"})
-                return
-            key = _job_key(provider, song_id)
-            with _lock:
-                if key in _jobs and _jobs[key]["state"] == "downloading":
-                    self._send(200, {"ok": True, "already": True})
-                    return
-                _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}",
-                              "state": "downloading"}
-            threading.Thread(target=_run_download, args=(provider, pick),
-                             daemon=True).start()
-            self._send(200, {"ok": True})
-            return
-        if provider not in ingest.PROVIDERS or not song_id:
+        provider, song_id = body.get("provider"), str(body.get("id", "")).strip()
+        if (not isinstance(provider, str) or not song_id
+                or provider not in ("qq", "jay", *ingest.PROVIDERS)):
             self._send(400, {"error": "provider/id required"})
             return
-        # re-search to rebuild the pick dict (ids are stable per provider)
-        pick = None
-        try:
-            results = ingest.PROVIDERS[provider]["search"](body.get("kw", ""), 20)
-            pick = next((r for r in results if str(r["id"]) == song_id), None)
-        except Exception as e:
-            self._send(500, {"error": f"search failed: {e}"})
+        requested = {field: str(body.get(field) or "").strip()
+                     for field in ("title", "artist")}
+        if self.path == "/download/selected" and not all(requested.values()):
+            self._send(400, {"error": "title and artist required"})
             return
-        if pick is None:
-            # 搜索结果里没这个 id（网易云 web 搜索对部分曲库 id 有盲区，
-            # 但 song/detail 和播放直链都认）——直接按详情构造 pick，
-            # 交给 download_one 走正常的取流+打标管道。
-            try:
-                if provider == "netease":
+        keyword = str(body.get("kw") or "").strip()
+        try:
+            if provider == "qq" and all(requested.values()):
+                pick = {"provider": provider, "id": song_id, **requested}
+            else:
+                if provider == "qq":
+                    from provider_qq import qq_search
+                    search = qq_search
+                elif provider == "jay":
+                    search = provider_jay.jay_search
+                else:
+                    search = ingest.PROVIDERS[provider]["search"]
+                query = " ".join(filter(None, requested.values()))
+                pick = None
+                for search_keyword in dict.fromkeys(filter(None, (keyword, query))):
+                    pick = next((row for row in search(search_keyword, 20)
+                                 if str(row["id"]) == song_id), None)
+                    if pick is not None:
+                        break
+                if pick is None and provider == "netease":
                     meta = ingest.netease_meta(song_id)
                     if meta.get("title"):
-                        pick = {"provider": "netease", "id": song_id,
-                                "contentId": "", "songId": song_id,
-                                "title": meta.get("title") or "",
-                                "artist": meta.get("artist") or "",
-                                "album": meta.get("album") or "",
-                                "fee": meta.get("fee")}
-            except Exception:
-                pass
-        if pick is None:
-            self._send(404, {"error": "song not found in search results"})
+                        pick = {"provider": provider, "id": song_id,
+                                "contentId": "", "songId": song_id, **meta}
+        except Exception as error:
+            print(f"[download lookup {provider}:{song_id}] {error}")
+            self._send(502, {"error": "暂时无法核对所选歌曲，请重试"})
             return
-        # 反盗版最后闸（阿杰枫事故）：kw 带歌手而选中结果歌手对不上时，
-        # 不直接下——在同源结果里挑「标题全等+歌手全等」的最优候选。
-        # 用户点到的可能只是排序旧版残留/手滑点的翻唱行。
-        kw_full = (body.get("kw") or "").strip()
-        words = [w for w in kw_full.split() if w]
-        if len(words) >= 2:
-            want_a = _norm_txt(words[-1])
-            pick_a = _norm_txt(pick.get("artist") or "")
-            pick_parts = [p for p in re.split(r"[,/&、]", pick_a) if p]
-            if want_a and want_a not in pick_parts:
-                want_t = _norm_txt("".join(words[:-1]))
-                t_of = lambda r: _norm_txt(
-                    re.sub(r"（[^）]*）|\([^)]*\)", "",
-                           r.get("title") or "").strip())
-                scored = sorted(results, key=lambda r: _quality_score(kw_full, r),
-                                reverse=True)
-                # 优先「标题全等 + 歌手命中」；只歌手命中、标题不沾边的
-                # （布拉格广场事故）不收——那是把翻唱换成了别的歌，同样错。
-                better = next(
-                    (r for r in scored
-                     if want_a in _norm_txt(r.get("artist") or "")
-                     and t_of(r) == want_t), None)
-                if better is not None:
-                    pick = dict(better)
-                    song_id = str(pick["id"])
-                    print(f"[antipiracy] redirected {provider}:{song_id} "
-                          f"-> {pick.get('title')} - {pick.get('artist')}")
-                elif want_t:
-                    # 本源没有正版（eapi 对周杰伦 VIP 曲全是翻唱）：
-                    # 转 jay 源（正版目录仓，专辑 zip 缓存后秒出）
-                    try:
-                        jhits = provider_jay.jay_search(kw_full, 5)
-                        jpick = next(
-                            (h for h in jhits
-                             if _norm_txt(re.sub(r"（[^）]*）|\([^)]*\)", "",
-                                                 h.get("title") or "").strip())
-                             == want_t), None)
-                        if jpick is not None:
-                            key_j = _job_key("jay", jpick["id"])
-                            with _lock:
-                                if key_j in _jobs and _jobs[key_j]["state"] == "downloading":
-                                    self._send(200, {"ok": True, "already": True})
-                                    return
-                                _jobs[key_j] = {
-                                    "name": f"{jpick['title']} - {jpick['artist']}",
-                                    "state": "downloading"}
-                            threading.Thread(
-                                target=_run_download, args=("jay", jpick),
-                                daemon=True).start()
-                            self._send(200, {"ok": True, "via": "jay"})
-                            return
-                    except Exception as _je:
-                        print(f"[antipiracy] jay fallback failed: {_je}")
+        if pick is None or (all(requested.values()) and not _same_track(requested, pick)):
+            self._send(404, {"error": "找不到所选歌曲，请重新搜索后下载"})
+            return
         key = _job_key(provider, song_id)
+        display = requested if all(requested.values()) else pick
         with _lock:
-            if key in _jobs and _jobs[key]["state"] == "downloading":
-                self._send(200, {"ok": True, "already": True})
-                return
-            _jobs[key] = {"name": f"{pick['title']} - {pick['artist']}", "state": "downloading"}
-        threading.Thread(target=_run_download, args=(provider, pick), daemon=True).start()
-        self._send(200, {"ok": True})
+            existing = _jobs.get(key)
+            already = existing is not None and existing["state"] == "downloading"
+            if not already:
+                _jobs[key] = {"name": f"{display['title']} - {display['artist']}",
+                              "title": display["title"], "artist": display["artist"],
+                              "state": "downloading"}
+                _job_touch[key] = time.time()
+                _job_done_at.pop(key, None)
+        if not already:
+            threading.Thread(target=_run_download, args=(provider, pick, key),
+                             daemon=True).start()
+        self._send(200, {"ok": True, "already": already})
 
 
 # =====================================================================
@@ -2181,9 +1948,12 @@ async function doSearch(){
    b.onclick=()=>{
     if(b.disabled)return;
     b.disabled=true;b.textContent='提交中';
-    fetch('/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:x.provider,id:x.id,kw:kw})})
-    .then(()=>{b.textContent='下载中';toast('已提交：'+x.title)})
-    .catch(()=>{b.disabled=false;b.textContent='下载'});
+    fetch('/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:x.provider,id:x.id,kw:kw,title:x.title,artist:x.artist})})
+    .then(async response=>{
+     if(!response.ok){const error=await response.json();throw new Error(error.error||'提交失败');}
+     b.textContent='下载中';toast('已提交：'+x.title);
+    })
+    .catch(error=>{b.disabled=false;b.textContent='下载';toast(error.message)});
    };
    d.appendChild(b);box.appendChild(d);
   });

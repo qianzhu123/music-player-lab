@@ -227,7 +227,7 @@ class _MinePageState extends State<MinePage> {
                 title: const Text('歌单'),
                 subtitle: const Text('创建歌单，从曲库添加歌曲',
                     style: TextStyle(fontSize: 12)),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                onTap: () => Navigator.of(context).push(LocalMusicRoute(
                     builder: (_) => PlaylistListPage(
                         client: widget.client, handler: widget.handler))),
               ),

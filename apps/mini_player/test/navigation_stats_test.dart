@@ -12,6 +12,7 @@ import 'package:mini_player/home_page.dart';
 import 'package:mini_player/main.dart' show MiniPlayerApp;
 import 'package:mini_player/mine_page.dart';
 import 'package:mini_player/play_stats.dart';
+import 'package:mini_player/playlist_page.dart';
 import 'package:mini_player/player_bar.dart' show setHandlerRef;
 import 'package:mini_player/search_download.dart';
 import 'package:mini_player/subsonic.dart';
@@ -58,6 +59,36 @@ Future<void> _checkOfflineSearch(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('cached local playlist opens and returns without a refresh', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'playlists_json': '[{"id":"local","name":"Saved mix","songIds":["cached"]}]',
+      'songs_cache_json': '[{"id":"cached","title":"Cached song"}]',
+    });
+    final client = _TestLibrary()
+      ..online = true
+      ..pendingLibrary = Completer<List<Song>>().future;
+    await tester.pumpWidget(MaterialApp(
+      home: PlaylistListPage(
+        client: client,
+        handler: AudioHandler(AudioPlayer()),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved mix'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cached song'), findsOneWidget);
+    expect(client.libraryReads, 0);
+
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(PlaylistDetailPage), findsNothing);
+    expect(find.text('Saved mix'), findsOneWidget);
+    expect(client.libraryReads, 0);
+  });
 
   testWidgets('wallpaper routes switch without showing both pages', (
     tester,

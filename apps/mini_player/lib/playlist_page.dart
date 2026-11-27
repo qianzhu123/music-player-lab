@@ -10,6 +10,13 @@ import 'playlist_store.dart';
 import 'subsonic.dart';
 import 'toast.dart';
 
+class LocalMusicRoute<T> extends MaterialPageRoute<T> {
+  LocalMusicRoute({required super.builder});
+
+  @override
+  Duration get reverseTransitionDuration => Duration.zero;
+}
+
 /// 添加到歌单弹层：选已有歌单 / 新建歌单（QQ 音乐式）。
 /// 用于歌曲列表行与播放详情页两个入口（按歌曲 id 添加）。
 Future<void> showAddToPlaylist(
@@ -90,7 +97,8 @@ class _AddSheetState extends State<_AddSheet> {
 
   Future<void> _load() async {
     final p = await PlaylistStore.all();
-    if (mounted) setState(() => pls = p);
+    if (!mounted) return;
+    setState(() => pls = p);
     if (widget.target != null && allSongs == null) {
       setState(() => loadingSongs = true);
       final s = await widget.client.allSongs();
@@ -318,14 +326,20 @@ class _PlaylistListPageState extends State<PlaylistListPage> {
                           }
                         },
                       ),
-                      onTap: () async {
-                        await Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => PlaylistDetailPage(
-                                client: widget.client,
-                                handler: widget.handler,
-                                playlist: p)));
-                        _load();
-                      },
+                      onTap: () => Navigator.of(context).push(LocalMusicRoute(
+                        builder: (_) => PlaylistDetailPage(
+                          client: widget.client,
+                          handler: widget.handler,
+                          playlist: p,
+                          onChanged: (updated) {
+                            if (!mounted) return;
+                            setState(() => pls = [
+                              for (final entry in pls!)
+                                if (entry.id == updated.id) updated else entry,
+                            ]);
+                          },
+                        ),
+                      )),
                     );
                   },
                 ),
@@ -338,16 +352,23 @@ class PlaylistDetailPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
   final Playlist playlist;
-  const PlaylistDetailPage(
-      {super.key, required this.client, required this.handler, required this.playlist});
+  final ValueChanged<Playlist>? onChanged;
+  const PlaylistDetailPage({
+    super.key,
+    required this.client,
+    required this.handler,
+    required this.playlist,
+    this.onChanged,
+  });
 
   @override
   State<PlaylistDetailPage> createState() => _PlaylistDetailPageState();
 }
 
 class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
-  Playlist? pl;
+  late Playlist pl = widget.playlist;
   List<Song>? songs;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -355,24 +376,32 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final all = await PlaylistStore.all();
-    Playlist? cur;
-    for (final p in all) {
-      if (p.id == widget.playlist.id) cur = p;
+  Future<void> _load({bool edited = false}) async {
+    final generation = ++_loadGeneration;
+    if (edited) {
+      final playlists = await PlaylistStore.all();
+      if (!mounted || generation != _loadGeneration) return;
+      final updated = playlists.where((item) => item.id == pl.id).firstOrNull;
+      if (updated == null) return;
+      pl = updated;
+      widget.onChanged?.call(updated);
     }
-    if (cur == null) {
-      if (mounted) Navigator.pop(context); // deleted elsewhere
-      return;
-    }
-    final allSongs = await widget.client.allSongs();
-    final byId = {for (final s in allSongs) s.id: s};
-    final list = cur.songIds.map((id) => byId[id]).whereType<Song>().toList();
-    if (mounted) {
-      setState(() {
-        pl = cur;
-        songs = list;
-      });
+
+    final ids = pl.songIds;
+    var resolved = await widget.client.cachedSongsByIds(ids);
+    if (!mounted || generation != _loadGeneration) return;
+    setState(() => songs = resolved);
+    if (resolved.length == ids.length || !widget.client.online) return;
+
+    try {
+      final available = await widget.client.allSongs();
+      final byId = {for (final song in available) song.id: song};
+      resolved = [for (final id in ids) if (byId.containsKey(id)) byId[id]!];
+      if (mounted && generation == _loadGeneration) {
+        setState(() => songs = resolved);
+      }
+    } catch (_) {
+      // Keep the cached entries available.
     }
   }
 
@@ -381,15 +410,15 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
     final p = pl;
     return Scaffold(
       appBar: AppBar(
-        title: Text(p?.name ?? '歌单'),
+        title: Text(p.name),
         actions: [
           IconButton(
             icon: const Icon(Icons.playlist_add),
             tooltip: '从曲库添加',
             onPressed: () async {
               await showAddSongsToPlaylist(
-                  context, widget.client, widget.handler, widget.playlist);
-              _load();
+                  context, widget.client, widget.handler, p);
+              if (mounted) _load(edited: true);
             },
           ),
         ],
@@ -398,9 +427,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         onOpenPlayer: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
       ),
-      body: p == null
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
+      body: Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.all(12),
@@ -429,8 +456,13 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                           : ReorderableListView.builder(
                               itemCount: songs!.length,
                               onReorder: (o, n) async {
-                                await PlaylistStore.reorderWithin(p.id, o, n);
-                                _load();
+                                if (o == n || o + 1 == n) return;
+                                final visible = songs!;
+                                final from = p.songIds.indexOf(visible[o].id);
+                                final target = n > o ? visible[n - 1] : visible[n];
+                                final to = p.songIds.indexOf(target.id) + (n > o ? 1 : 0);
+                                await PlaylistStore.reorderWithin(p.id, from, to);
+                                if (mounted) _load(edited: true);
                               },
                               itemBuilder: (context, i) {
                                 final s = songs![i];
@@ -446,7 +478,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                   ),
                                   onDismissed: (_) async {
                                     await PlaylistStore.removeSong(p.id, s.id);
-                                    _load();
+                                    if (mounted) _load(edited: true);
                                   },
                                   child: ListTile(
                                     key: ValueKey('tile_${s.id}'),

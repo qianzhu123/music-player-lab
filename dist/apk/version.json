@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.70",
-  "versionCode": 92,
-  "apk": "mini-player-2.9.70+92.apk",
-  "notes": "Switch pages immediately when a custom wallpaper is active so the home screen and local library do not overlap."
+  "versionName": "2.9.71",
+  "versionCode": 93,
+  "apk": "mini-player-2.9.71+93.apk",
+  "notes": "Return immediately from local music lists, open saved playlists from cached tracks, and verify selected song identity before downloading."
 }

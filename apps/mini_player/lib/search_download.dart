@@ -76,6 +76,18 @@ Future<void> _showSearchNotice(
   ),
 );
 
+bool _jobMatchesResult(Map job, _SearchResult result) {
+  final title = job['title'];
+  final artist = job['artist'];
+  if (title is String && artist is String) {
+    return title == result.title && artist == result.artist;
+  }
+  return job['name'] == '${result.title} - ${result.artist}';
+}
+
+String selectedDownloadPath(String provider) =>
+    provider == 'qq' ? '/download/selected' : '/download';
+
 class _SearchResult {
   final String provider, id, title, artist, album;
   final bool vip;
@@ -141,6 +153,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   bool searching = false;
   // 下载状态：jobKey -> state (downloading/done/failed)
   Map<String, String> jobs = {};
+  Map<String, Map> _jobTracks = {};
   // 下载进度：jobKey -> (已下载字节, 总字节|null)
   Map<String, (int, int?)> progress = {};
   Map<String, DateTime> _doneAt = {}; // done 落地时间（90s 后回落可下载）
@@ -314,10 +327,21 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
       final list = (j['jobs'] as List? ?? []);
       final map = <String, String>{};
       final prog = <String, (int, int?)>{};
+      final tracks = <String, Map>{};
+      final visibleResults = {
+        for (final row in results ?? const <_SearchResult>[])
+          '${row.provider}:${row.id}': row,
+      };
       var booksChanged = false;
       for (final item in list) {
         // 服务端现在直接回传 job key（provider:id），精确匹配
         final k = '${item['key']}';
+        final row = visibleResults[k];
+        if (row != null && !_jobMatchesResult(item as Map, row)) {
+          if (_pendingBook.remove(k) != null) booksChanged = true;
+          continue;
+        }
+        tracks[k] = item as Map;
         map[k] = item['state'] as String;
         if (map[k] == 'downloading' && item['dl'] != null) {
           prog[k] = (item['dl'] as int, item['total'] as int?);
@@ -337,7 +361,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
             booksChanged = true;
           }
           if (_pendingBook.remove(k) != null) booksChanged = true;
-          if (mounted && firstDone && !_toastNames.contains(name)) {
+          if (mounted && row != null && firstDone && !_toastNames.contains(name)) {
             _toastNames.add(name);
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
             Future.delayed(const Duration(seconds: 95), () => _toastNames.remove(name));
@@ -359,13 +383,13 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         }
         // 失败 moment：明确 toast（v2.9.31）——之前失败只是状态变回
         // 下载按钮，用户完全不知道下载过/失败了什么。同时清掉本地 pending。
-        if (map[k] == 'failed' && !_failedToasted.contains(k)) {
+        if (map[k] == 'failed' && row != null && !_failedToasted.contains(k)) {
           _failedToasted.add(k);
           if (_pendingBook.remove(k) != null) booksChanged = true;
           final name = '${item['name']}';
           if (mounted) {
-            showAppToast(context, '「$name」下载失败：五个音源都没有可用的完整版'
-                '（VIP/版权限制），可换别的版本搜索');
+            final reason = item['error'] ?? '暂无可用音源，请稍后重试';
+            showAppToast(context, '「$name」下载失败：$reason');
             Future.delayed(const Duration(seconds: 95), () => _failedToasted.remove(k));
           }
         }
@@ -378,9 +402,15 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (v == 'done' || v == 'failed') &&
           DateTime.now().difference(_doneAt[k] ?? DateTime.now()) >
               const Duration(seconds: 90));
-      if (!mapEquals(jobs, map) || !mapEquals(progress, prog)) {
+      final sameTracks = _jobTracks.length == tracks.length &&
+          tracks.entries.every((entry) =>
+              _jobTracks[entry.key]?['name'] == entry.value['name'] &&
+              _jobTracks[entry.key]?['title'] == entry.value['title'] &&
+              _jobTracks[entry.key]?['artist'] == entry.value['artist']);
+      if (!mapEquals(jobs, map) || !mapEquals(progress, prog) || !sameTracks) {
         setState(() {
           jobs = map;
+          _jobTracks = tracks;
           progress = prog;
         });
       }
@@ -492,15 +522,24 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   Future<void> _download(_SearchResult r) async {
     final jobKey = '${r.provider}:${r.id}';
     // 立即锁按钮（转圈不可点），防止连点发多个请求/多个弹窗
-    if (jobs[jobKey] == 'downloading') return;
-    setState(() => jobs[jobKey] = 'downloading');
+    if (jobs[jobKey] == 'downloading' &&
+        (_jobTracks[jobKey] == null || _jobMatchesResult(_jobTracks[jobKey]!, r))) {
+      return;
+    }
+    setState(() {
+      jobs[jobKey] = 'downloading';
+      _jobTracks.remove(jobKey);
+      _doneAt.remove(jobKey);
+      _doneBook.remove(jobKey);
+      _failedToasted.remove(jobKey);
+    });
     // 本地记账 pending：轮询确认失败前按钮保持"进行中"态
     _pendingBook[jobKey] = DateTime.now().millisecondsSinceEpoch;
     _saveBooks();
     showAppToast(context, '正在下载到本地曲库：${r.title}（完成后回首页可见）');
     try {
       final resp = await http.post(
-        Uri.parse('$_base/download'),
+        Uri.parse('$_base${selectedDownloadPath(r.provider)}'),
         headers: {'Content-Type': 'application/json'},
         // v2.9.59：带上点单行的 title/artist——qq→聚合源转发时服务端
         // 按它们挑同名曲，不再盲选聚合源第一行（曾把 BIGBANG 点单
@@ -508,7 +547,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         body: jsonEncode({
           'provider': r.provider,
           'id': r.id,
-          'kw': kw.text.trim(),
+          'kw': _lastQuery,
           'title': r.title,
           'artist': r.artist,
         }),
@@ -518,7 +557,15 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         _pendingBook.remove(jobKey);
         _saveBooks();
         if (mounted) {
-          showAppToast(context, '提交下载失败（服务返回 ${resp.statusCode}），请确认已连接电脑');
+          var message = '提交下载失败（HTTP ${resp.statusCode}）';
+          try {
+            final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map;
+            if (body['error'] is String) message = body['error'] as String;
+          } catch (_) {}
+          if (r.provider == 'qq' && message == 'not found') {
+            message = '电脑端下载服务需更新后才能下载这首歌';
+          }
+          showAppToast(context, message);
         }
       }
     } catch (e) {
@@ -650,31 +697,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
                       // 同名歌曲多：热度高的排前面（原曲通常热度最高）
                       itemBuilder: (context, i) {
                         final r = results![i];
-                        final state = jobs['${r.provider}:${r.id}'] ?? jobs['${r.title} - ${r.artist}'];
-                        // v2.9.55：热度徽标去掉按源区分的文案（不再按源头
-                        // 分类）——统一「热度N」，≥95 标「正版原曲」
+                        final bookKey = '${r.provider}:${r.id}';
+                        final jobTrack = _jobTracks[bookKey];
+                        final state = jobTrack == null || _jobMatchesResult(jobTrack, r)
+                            ? jobs[bookKey]
+                            : null;
                         final hotBadge = r.hot == null
                             ? ''
                             : (r.hot! >= 95 ? ' · 正版原曲' : ' · 热度${r.hot}');
-                        final pr = progress['${r.provider}:${r.id}'];
-                        // 对号态（v2.9.52 修正）：以**服务端曲库匹配**
-                        // （r.installed）为准——删除过的歌重搜时 installed
-                        // 变 false，本地 stale 账本作废并顺手清除，放行
-                        // 重新下载。刚完成的（服务端 job done/本地新账）
-                        // 也快速亮对号（Navidrome 扫描可能稍有延迟，
-                        // installed 会滞后一拍，两路 OR 兜住）。
-                        final bookKey = '${r.provider}:${r.id}';
-                        // stale 清理：账本记了但曲库里已没有（删过）→ 移除，
-                        // 放行重新下载（v2.9.52 用户点单「删除后重搜还对号」）
-                        if (!r.installed &&
-                            _doneBook.containsKey(bookKey) &&
-                            state != 'done' &&
-                            state != 'downloading') {
-                          _doneBook.remove(bookKey);
-                          _saveBooks();
-                        }
-                        final isDoneForever =
-                            r.installed || state == 'done';
+                        final pr = progress[bookKey];
+                        final isDoneForever = r.installed || state == 'done';
                         // 进度文案：有总量给百分比，没有给已下载 MB
                         String? progText;
                         if (state == 'downloading' && pr != null) {
