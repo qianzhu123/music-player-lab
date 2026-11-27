@@ -379,6 +379,7 @@ class Song {
   final String id, title, artist, album;
   final String? coverId;
   final int? duration; // seconds
+  final int? size; // 文件字节数（v2.9.66 离线孤儿文件配对修复用）
   final String? created; // ISO 入库时间（Navidrome search3 返回，新歌排序用）
   String streamUrl; // 可写：云占位曲懒解析出直链后写回队列条目
   Song({
@@ -388,6 +389,7 @@ class Song {
     required this.album,
     this.coverId,
     this.duration,
+    this.size,
     this.created,
     required this.streamUrl,
   });
@@ -403,6 +405,7 @@ class Song {
       album: (s['album'] ?? '') as String,
       coverId: s['coverArt'] as String?,
       duration: s['duration'] as int?,
+      size: (s['size'] as num?)?.toInt(),
       created: s['created'] as String?,
       // v2.9.24 播放状态恢复：队列序列化时带出的懒解析直链优先（云占位曲），
       // 没有时回退按当前登录信息拼标准 stream URL
@@ -417,6 +420,7 @@ class Song {
         'album': album,
         if (coverId != null) 'coverArt': coverId,
         if (duration != null) 'duration': duration,
+        if (size != null) 'size': size,
         if (created != null) 'created': created,
         if (streamUrl.isNotEmpty && !streamUrl.contains('stream.view'))
           'streamUrl': streamUrl, // 云占位曲懒解析出的直链（恢复播放态用）

@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-/// 统一提示弹窗（v2.9.61 简化定稿）：深色圆角胶囊——不带图标/毛玻璃
-/// （用户点单「不要花里胡哨」），只保留圆角深底+细描边，成功类右侧
-/// 一个小对勾。操作按钮保留小胶囊。
+/// 统一提示弹窗（v2.9.66 终版）：**纯文字深色胶囊**——无图标、无对勾、
+/// 无描边、无阴影，操作按钮改为实心小胶囊（无外框线）。
+/// 历史教训链：v2.9.60 毛玻璃（花里胡哨被否）→ v2.9.61 描边（「横线」）→
+/// v2.9.62 去描边（叠 toast 露边仍是「横线」）→ v2.9.64 单槽+success 对勾
+/// （对勾/按钮边框仍被读成「横线」）→ v2.9.66 只留纯文字+实心按钮，
+/// 胶囊内除文字外再无任何可被读成线条的元素。
 ///
 /// 调用方式不变：
 ///   showAppToast(context, '已删除「xxx」');
@@ -13,10 +16,7 @@ import 'package:flutter/material.dart';
 ///
 /// 保留历史铁律：Overlay 版自带 Timer 硬超时，弹窗不会挂几十秒不消失。
 ///
-/// v2.9.64：同一时刻只保留一个 toast（单槽）。旧实现每次 insert 新 entry
-/// 都叠在前一个上面——重复提示（如每 3s 轮询弹一次失败）时，后弹胶囊的
-/// 圆角边缘从前一个上下露出来，就是用户看到的「文字下方两道横线」。
-/// 新 toast 先移除旧槽再入槽，永远只有一枚胶囊在屏。
+/// v2.9.64：同一时刻只保留一个 toast（单槽），新 toast 先移除旧槽。
 OverlayEntry? _activeToast;
 
 void showAppToast(
@@ -165,11 +165,8 @@ class _ToastPillState extends State<_ToastPill>
                     ),
                   ),
                 ),
-                if (widget.kind == AppToastKind.success) ...[
-                  const SizedBox(width: 8),
-                  Icon(Icons.check_rounded,
-                      size: 16, color: const Color(0xFF34C77B)),
-                ],
+                // v2.9.66：success 对勾与按钮描边全部移除——胶囊内只留纯文字；
+                // 操作按钮改实心底（无外框线，不再有任何可读成横线的元素）
                 if (widget.actionLabel != null) ...[
                   const SizedBox(width: 12),
                   GestureDetector(
@@ -179,17 +176,13 @@ class _ToastPillState extends State<_ToastPill>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 5),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF9F8CFF).withValues(alpha: 0.18),
+                        color: const Color(0xFF463F6B),
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color:
-                              const Color(0xFF9F8CFF).withValues(alpha: 0.55),
-                        ),
                       ),
                       child: Text(
                         widget.actionLabel!,
                         style: const TextStyle(
-                          color: Color(0xFF9F8CFF),
+                          color: Color(0xFFB9AEFF),
                           fontSize: 12.5,
                           fontWeight: FontWeight.bold,
                         ),
