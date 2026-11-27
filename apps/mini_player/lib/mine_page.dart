@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -62,9 +63,6 @@ class MinePage extends StatefulWidget {
 }
 
 class _MinePageState extends State<MinePage> {
-  List<Song>? recent;
-  int totalPlayCount = 0;
-  int listenSeconds = 0;
   bool _checkingUpdate = false; // 版本行点按查更新时转圈
   // v2.9.58：已是最新时内联展示在版本行副标题（替代底部胶囊 toast）
   String? _upToDateNote;
@@ -73,39 +71,12 @@ class _MinePageState extends State<MinePage> {
   @override
   void initState() {
     super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    await ListStore.purgeExpired();
-    // 最近播放：本地流水（PlayStats，含其他设备合并进来的），离线也可见；
-    // 歌曲详情（封面/时长）从曲库缓存匹配，匹配不到的（已删歌）跳过
-    final recentRaw = await PlayStats.recent();
-    List<Song> rc = [];
-    try {
-      final all = await widget.client.allSongs();
-      final byId = {for (final s in all) s.id: s};
-      rc = [
-        for (final e in recentRaw)
-          if (byId['${e['id']}'] != null) byId['${e['id']}']!
-      ];
-    } catch (_) {}
-    final pc = await AudioHandler.allPlayCounts();
-    final tc = await AudioHandler.totalPlayCount();
-    final ls = await AudioHandler.listenSeconds();
-    if (mounted) {
-      setState(() {
-        recent = rc;
-        totalPlayCount = tc;
-        listenSeconds = ls;
-      });
-    }
+    unawaited(ListStore.purgeExpired());
   }
 
   Future<void> _openTrash() async {
     await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => TrashPage(client: widget.client, handler: widget.handler)));
-    if (mounted) _load(); // refreshed counts after restore/purge
   }
 
   // ---- 云账号绑定（v2.9.8）------------------------------------------------
@@ -221,7 +192,7 @@ class _MinePageState extends State<MinePage> {
                           future: AudioHandler.listenSeconds(),
                           builder: (context, s) => _StatCell(
                             label: '累计听歌',
-                            value: _fmtDuration(s.data ?? listenSeconds),
+                            value: _fmtDuration(s.data ?? 0),
                           ),
                         ),
                       ),
@@ -231,7 +202,7 @@ class _MinePageState extends State<MinePage> {
                           future: AudioHandler.totalPlayCount(),
                           builder: (context, s) => _StatCell(
                             label: '播放次数',
-                            value: '${s.data ?? totalPlayCount}',
+                            value: '${s.data ?? 0}',
                           ),
                         ),
                       ),
@@ -249,7 +220,6 @@ class _MinePageState extends State<MinePage> {
                   await Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => CustomAudioPage(
                           client: widget.client, handler: widget.handler)));
-                  if (mounted) _load();
                 },
               ),
               ListTile(
@@ -322,7 +292,6 @@ class _MinePageState extends State<MinePage> {
                   await Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) => RecentPlayPage(
                           client: widget.client, handler: widget.handler)));
-                  if (mounted) _load();
                 },
               ),
         ],
@@ -501,17 +470,11 @@ class _RecentPlayPageState extends State<RecentPlayPage> {
   }
 
   Future<void> _load() async {
-    final recentRaw = await PlayStats.recent();
-    List<Song> rc = [];
-    try {
-      final all = await widget.client.allSongs();
-      final byId = {for (final s in all) s.id: s};
-      rc = [
-        for (final e in recentRaw)
-          if (byId['${e['id']}'] != null) byId['${e['id']}']!
-      ];
-    } catch (_) {}
-    final pc = await AudioHandler.allPlayCounts();
+    final counts = AudioHandler.allPlayCounts();
+    final recent = await PlayStats.recent();
+    final ids = recent.map((entry) => entry['id'] as String?).whereType<String>();
+    final rc = await widget.client.cachedSongsByIds(ids);
+    final pc = await counts;
     if (mounted) {
       setState(() {
         songs = rc;

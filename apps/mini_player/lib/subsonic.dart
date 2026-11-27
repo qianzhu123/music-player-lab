@@ -197,6 +197,30 @@ class Subsonic {
     }
   }
 
+  /// Resolve the requested IDs from the local library in the caller's order.
+  Future<List<Song>> cachedSongsByIds(Iterable<String> ids) async {
+    final orderedIds = ids.toList();
+    if (orderedIds.isEmpty) return [];
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString('songs_cache_json');
+    if (raw == null) return [];
+    final wanted = orderedIds.toSet();
+    try {
+      final byId = <String, Song>{};
+      final entries = jsonDecode(raw);
+      if (entries is! List) return [];
+      for (final entry in entries.whereType<Map<String, dynamic>>()) {
+        final id = entry['id'];
+        if (id is String && wanted.contains(id)) {
+          byId[id] = Song.fromJson(entry, server, user, password);
+        }
+      }
+      return [for (final id in orderedIds) if (byId.containsKey(id)) byId[id]!];
+    } on FormatException {
+      return [];
+    }
+  }
+
   /// 本地缓存的全量列表（含上次保存的服务端顺序）。
   Future<List<Song>> _cachedSongs() async {
     final sp = await SharedPreferences.getInstance();

@@ -73,7 +73,6 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   AudioHandler(this.player) {
     _loadMode();
     _loadSpeed(); // 恢复上次倍速
-    _wipeLegacyCounts(); // v2.3.1：清除旧的“开始播放即计次”数据，改用 80% 规则重新计
     player.playerStateStream.listen((ps) {
       final playing = ps.playing;
       final state = ps.processingState;
@@ -101,21 +100,6 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         ),
       );
     });
-  }
-
-  /// 一次性清除旧计次数据（旧规则=开始播放即计，数据不可信）。
-  /// 带 done 标记：清过一次就不再清（否则每次启动都会把正常攒的次数删光）。
-  static const _wipeDoneKey = 'legacy_counts_wiped_v2';
-  Future<void> _wipeLegacyCounts() async {
-    final sp = await SharedPreferences.getInstance();
-    if (sp.getBool(_wipeDoneKey) == true) return;
-    if (sp.getString('play_counts_json') != null ||
-        (sp.getInt('total_play_count') ?? 0) > 0) {
-      await sp.remove('play_counts_json');
-      await sp.remove('total_play_count');
-      statsVersion.value++;
-    }
-    await sp.setBool(_wipeDoneKey, true);
   }
 
   Future<void> _loadMode() async {
@@ -623,18 +607,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   // ---- 播放统计（本地 SharedPreferences） ------------------------------------
 
   /// 计次：听满 80% 后由 _armCountListener 触发，每次播放会话 +1。
-  /// 双写：PlayStats（本地权威流水，可多设备合并）+ 旧键（兼容存量 UI 读取路径）。
   Future<void> _countPlay(String songId) async {
     await PlayStats.addPlay(songId);
-    final sp = await SharedPreferences.getInstance();
-    final counts = sp.getString('play_counts_json');
-    final map = counts != null
-        ? (jsonDecode(counts) as Map<String, dynamic>).cast<String, int>()
-        : <String, int>{};
-    map[songId] = (map[songId] ?? 0) + 1;
-    await sp.setString('play_counts_json', jsonEncode(map));
-    final total = sp.getInt('total_play_count') ?? 0;
-    await sp.setInt('total_play_count', total + 1);
     statsVersion.value++;
   }
 
@@ -664,11 +638,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     });
   }
 
-  static Future<int> totalPlayCount() async {
-    // v2.9.30：权威账本是 PlayStats（ps_total_plays，80% 规则 + 多设备合并）。
-    // 旧键 total_play_count 被一次性清除过且早已停写，读它永远不动。
-    return await PlayStats.totalPlays();
-  }
+  static Future<int> totalPlayCount() => PlayStats.totalPlays();
 
   /// 累计收听时长（秒）。
   static Future<int> listenSeconds() async {
@@ -677,12 +647,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   /// 指定歌曲的播放次数。
-  static Future<int> playCountOf(String songId) async {
-    final sp = await SharedPreferences.getInstance();
-    final counts = sp.getString('play_counts_json');
-    if (counts == null) return 0;
-    return ((jsonDecode(counts) as Map<String, dynamic>)[songId] ?? 0) as int;
-  }
+  static Future<int> playCountOf(String songId) async =>
+      (await PlayStats.allPlays())[songId] ?? 0;
 
   static Future<Map<String, int>> allPlayCounts() async {
     // v2.9.30：同 totalPlayCount，改读 PlayStats 权威账本（ps_plays）

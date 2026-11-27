@@ -401,8 +401,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       if (ok && mounted) {
         setState(() => c.online = true);
         // 顺带做统计合并（静默，失败不影响）
-        final u = Uri.parse(c.server);
-        PlayStats.syncFromServer('${u.scheme}://${u.host}:45332');
+        unawaited(_syncPlayStats(serverBase(c.server)));
         // v2.9.47：冷启动回连成功同样补发离线删除（静默）
         // ignore: discarded_futures
         DeleteQueue.flush(serverBase(c.server)).then((_) {}, onError: (_) {});
@@ -507,11 +506,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         }
       }, onError: (_) {});
       unawaited(c.allSongs().then<void>((_) {}, onError: (_) {}));
-      // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
+      // 播放统计多设备合并：合并各设备快照并推送本机快照
       // （fire-and-forget：失败静默，本地数据不受影响）
-      final u = Uri.parse(c.server);
-      final statsBase = '${u.scheme}://${u.host}:45332';
-      final gained = await PlayStats.syncFromServer(statsBase);
+      final gained = await _syncPlayStats(serverBase(c.server));
       // v2.9.60：恢复连接成功提示（用户点单：连接成功不该静默），
       // 同步了几条也一并说清；样式走新 toast。
       if (mounted && c.online) {
@@ -524,6 +521,12 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     } else {
       showAppToast(context, '连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi');
     }
+  }
+
+  Future<int> _syncPlayStats(String base) async {
+    final gained = await PlayStats.syncFromServer(base);
+    if (mounted && gained > 0) widget.handler.statsVersion.value++;
+    return gained;
   }
 
   /// 手动断开（v2.9.18）：连接按钮在线时按一下=断开，离线时按一下=连接。

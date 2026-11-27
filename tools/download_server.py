@@ -513,33 +513,34 @@ def _save_stats(dev: str, data: dict):
                                 encoding="utf-8")
 
 
-def _merge_stats(mine: dict, others: list[dict]) -> dict:
-    """把其他设备的快照合并进我的视图（v2.9.64：按歌取最大值，不修改入参）。
-    快照结构：{plays: {songId: n}, seconds: {songId: n}, total_plays: n,
-              total_seconds: n, recent: [{id,title,artist,ts}], updated: ms}
-    旧「求和」口径是多设备回声放大的根因（见 STATS_DIR 注释），已废弃。
-    max 单调收敛：同一快照无论并多少次都不再增长，重连增量恒 0。"""
+def _merge_stats(mine: dict, others: list[dict], play_count_epoch: str = "") -> dict:
+    """Merge play counts from the requested epoch and all listening history."""
     out = {
-        "plays": dict(mine.get("plays", {})),
-        "seconds": dict(mine.get("seconds", {})),
-        "total_plays": int(mine.get("total_plays", 0) or 0),
-        "total_seconds": int(mine.get("total_seconds", 0) or 0),
+        "play_count_epoch": play_count_epoch,
+        "plays": {},
+        "seconds": {},
+        "total_plays": 0,
+        "total_seconds": 0,
     }
+    for snap in [mine, *others]:
+        for k in ("plays", "seconds"):
+            if k == "plays" and snap.get("play_count_epoch", "") != play_count_epoch:
+                continue
+            for sid, v in (snap.get(k) or {}).items():
+                v = int(v or 0)
+                if v > out[k].get(sid, 0):
+                    out[k][sid] = v
+        if snap.get("play_count_epoch", "") == play_count_epoch:
+            out["total_plays"] = max(out["total_plays"],
+                                     int(snap.get("total_plays") or 0))
+        out["total_seconds"] = max(out["total_seconds"],
+                                   int(snap.get("total_seconds") or 0))
     # 最近播放：按 ts 去重合并（同一首歌取最新时间戳），按新→旧排序
     recent: dict[str, dict] = {}
     for e in mine.get("recent", []):
         if isinstance(e, dict) and e.get("id"):
             recent[e["id"]] = e
     for snap in others:
-        for k in ("plays", "seconds"):
-            for sid, v in (snap.get(k) or {}).items():
-                v = int(v or 0)
-                if v > out[k].get(sid, 0):
-                    out[k][sid] = v
-        out["total_plays"] = max(out["total_plays"],
-                                 int(snap.get("total_plays") or 0))
-        out["total_seconds"] = max(out["total_seconds"],
-                                   int(snap.get("total_seconds") or 0))
         for e in snap.get("recent", []):
             if not (isinstance(e, dict) and e.get("id")):
                 continue
@@ -1329,7 +1330,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(405, {"error": "POST only"})
         elif u.path == "/stats":
             # GET /stats?dev=<设备ID>  -> {merged: 合并视图, devices: [其他设备]}
-            # 我的快照不计入 merged（本地已有），只合并其他设备的
+            play_count_epoch = (q.get("play_count_epoch") or [""])[0]
             dev = (q.get("dev") or [""])[0].strip()
             if not dev:
                 self._send(400, {"error": "dev required"})
@@ -1346,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
                     others.append(snap)
                 except Exception:
                     pass
-            self._send(200, {"merged": _merge_stats(mine, others),
+            self._send(200, {"merged": _merge_stats(mine, others, play_count_epoch),
                              "devices": [o["_dev"] for o in others]})
         elif u.path == "/delete":
             # DELETE /delete?id=<navidrome song id>
