@@ -22,6 +22,9 @@ class Subsonic {
   /// 当前是否已连接服务器（手动连接成功置 true）。
   /// 未连接时所有请求直接走本地缓存回退，不再傻等网络超时。
   bool online = false;
+  void Function(List<Song>)? onLibraryLoaded;
+  Future<List<Song>>? _libraryRequest;
+  Future<void> _lyricsWrite = Future<void>.value();
 
   Subsonic({required this.server, required this.user, required this.password});
 
@@ -38,7 +41,12 @@ class Subsonic {
   }
 
   Uri _uri(String endpoint, [Map<String, String>? extra]) {
-    return Uri.parse('$server/rest/$endpoint').replace(queryParameters: _params(extra));
+    final base = server.endsWith('/')
+        ? server.substring(0, server.length - 1)
+        : server;
+    return Uri.parse(
+      '$base/rest/$endpoint',
+    ).replace(queryParameters: _params(extra));
   }
 
   Future<http.Response> _get(String endpoint, [Map<String, String>? extra]) {
@@ -49,7 +57,9 @@ class Subsonic {
     final j = json.decode(utf8.decode(r.bodyBytes));
     final resp = j['subsonic-response'];
     if (resp['status'] != 'ok') {
-      throw Exception('subsonic error: ${resp['status']} ${resp['error'] ?? ''}');
+      throw Exception(
+        'subsonic error: ${resp['status']} ${resp['error'] ?? ''}',
+      );
     }
     return resp;
   }
@@ -100,19 +110,39 @@ class Subsonic {
   /// Full song list (all songs in library, via search3 with empty query).
   /// 未连接/离线直接回退本地缓存（不碰网络）；在线成功后刷新缓存。
   /// 成功后还会同步一次服务端排序（电脑管理页拖的顺序以服务端为准）。
-  Future<List<Song>> allSongs() async {
+  Future<List<Song>> allSongs() {
     if (!online) return _cachedSongs();
+    return _libraryRequest ??= _fetchLibrary().whenComplete(() {
+      _libraryRequest = null;
+    });
+  }
+
+  Future<List<Song>> _fetchLibrary() async {
     try {
-      final r = await _get('search3.view', {
-        'query': '',
-        'songCount': '1000',
-        'albumCount': '0',
-        'artistCount': '0',
-      });
-      final resp = _unwrap(r);
-      final list = resp['searchResult3']['song'] as List? ?? [];
-      final songs =
-          list.map((s) => Song.fromJson(s, server, user, password)).toList();
+      const pageSize = 500;
+      final songs = <Song>[];
+      final ids = <String>{};
+      for (var offset = 0; online; offset += pageSize) {
+        final r = await _get('search3.view', {
+          'query': '',
+          'songCount': '$pageSize',
+          'songOffset': '$offset',
+          'albumCount': '0',
+          'artistCount': '0',
+        });
+        final resp = _unwrap(r);
+        final page = resp['searchResult3']?['song'] as List? ?? [];
+        var added = 0;
+        for (final item in page) {
+          final song = Song.fromJson(item, server, user, password);
+          if (ids.add(song.id)) {
+            songs.add(song);
+            added++;
+          }
+        }
+        if (page.length < pageSize || added == 0) break;
+      }
+      if (!online) return _cachedSongs();
       // 服务端顺序（电脑管理页拖动保存的）：拉取并缓存，离线也能按它排
       await syncServerOrder();
       final serverOrder = await serverOrderIds();
@@ -125,7 +155,9 @@ class Subsonic {
       final libIds = songs.map((s) => s.id).toSet();
       final hitCount = serverOrder.where(libIds.contains).length;
       if (serverOrder.isNotEmpty && hitCount * 2 >= serverOrder.length) {
-        final idx = {for (var i = 0; i < serverOrder.length; i++) serverOrder[i]: i};
+        final idx = {
+          for (var i = 0; i < serverOrder.length; i++) serverOrder[i]: i,
+        };
         songs.sort((a, b) {
           final ia = idx[a.id], ib = idx[b.id];
           // 已排序的按服务端位置；新入库的不在表里按入库时间新→旧放最前
@@ -146,11 +178,16 @@ class Subsonic {
       // 缓存整表（离线回退用）——连同排好序的顺序一起
       try {
         final sp = await SharedPreferences.getInstance();
-        await sp.setString('songs_cache_json',
-            jsonEncode(songs.map((s) => s.toJson()).toList()));
-        await sp.setStringList('songs_cache_order',
-            songs.map((s) => s.id).toList());
+        await sp.setString(
+          'songs_cache_json',
+          jsonEncode(songs.map((s) => s.toJson()).toList()),
+        );
+        await sp.setStringList(
+          'songs_cache_order',
+          songs.map((s) => s.id).toList(),
+        );
       } catch (_) {}
+      if (online) onLibraryLoaded?.call(songs);
       return songs;
     } catch (_) {
       // 在线标志下网络仍不通（离线/换了网络）：置回离线，
@@ -169,8 +206,10 @@ class Subsonic {
     }
     final arr = jsonDecode(raw) as List;
     final songs = arr
-        .map((j) =>
-            Song.fromJson(j as Map<String, dynamic>, server, user, password))
+        .map(
+          (j) =>
+              Song.fromJson(j as Map<String, dynamic>, server, user, password),
+        )
         .toList();
     // 按缓存的顺序排（= 上次在线时的服务端顺序）
     final order = sp.getStringList('songs_cache_order') ?? const [];
@@ -192,7 +231,8 @@ class Subsonic {
     try {
       final u = Uri.parse(server);
       final base = '${u.scheme}://${u.host}:45332';
-      final r = await http.get(Uri.parse('$base/order'))
+      final r = await http
+          .get(Uri.parse('$base/order'))
           .timeout(const Duration(seconds: 5));
       final j = jsonDecode(r.body) as Map<String, dynamic>;
       final order = (j['order'] as List? ?? []).cast<String>();
@@ -208,9 +248,12 @@ class Subsonic {
     try {
       final u = Uri.parse(server);
       final base = '${u.scheme}://${u.host}:45332';
-      http.post(Uri.parse('$base/order'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({'order': songs.map((s) => s.id).toList()}))
+      http
+          .post(
+            Uri.parse('$base/order'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'order': songs.map((s) => s.id).toList()}),
+          )
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
   }
@@ -230,14 +273,16 @@ class Subsonic {
   }
 
   String coverUrl(String coverId, {int size = 300}) {
-    return _uri('getCoverArt.view', {'id': coverId, 'size': '$size'}).toString();
+    return _uri('getCoverArt.view', {
+      'id': coverId,
+      'size': '$size',
+    }).toString();
   }
 
   /// Build the stream URL for an arbitrary song id (used by recycled songs
   /// whose metadata is stored locally).
   String streamUrlFor(String songId) {
-    final q = Uri.encodeQueryComponent(user);
-    return '$server/rest/stream.view?u=$q&v=1.16.1&c=mini_player&f=json&id=$songId&p=$password';
+    return _streamUri(server, user, password, songId).toString();
   }
 
   /// Star (favorite) a song.
@@ -257,7 +302,10 @@ class Subsonic {
 
   /// Most recently played (server-side scrobbles via audioscrobble).
   Future<List<Song>> recentlyPlayed() async {
-    final r = await _get('getAlbumList2.view', {'type': 'recent', 'size': '20'});
+    final r = await _get('getAlbumList2.view', {
+      'type': 'recent',
+      'size': '20',
+    });
     final resp = _unwrap(r);
     final albums = resp['albumList2']['album'] as List? ?? [];
     // flatten: fetch songs of the first few albums
@@ -288,23 +336,35 @@ class Subsonic {
     final sp = await SharedPreferences.getInstance();
     Future<List<({int startMs, String text})>> readCache() async {
       try {
-        final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
-            as Map<String, dynamic>;
+        final m =
+            jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
+                as Map<String, dynamic>;
         final arr = m[songId] as List?;
         if (arr == null) return [];
         return arr
             .whereType<Map<String, dynamic>>()
-            .map((l) => (
-                  startMs: (l['start'] ?? 0) as int,
-                  text: (l['value'] ?? '') as String,
-                ))
+            .map(
+              (l) => (
+                startMs: (l['start'] ?? 0) as int,
+                text: (l['value'] ?? '') as String,
+              ),
+            )
             .toList();
       } catch (_) {
         return [];
       }
     }
 
-    if (!online) return readCache();
+    final cached = await readCache();
+    if (!online || cached.isNotEmpty) return cached;
+    final fetchedAt = sp.getInt('lyrics_empty_$songId');
+    if (fetchedAt != null &&
+        DateTime.now().difference(
+              DateTime.fromMillisecondsSinceEpoch(fetchedAt),
+            ) <
+            const Duration(hours: 24)) {
+      return cached;
+    }
 
     List<({int startMs, String text})> fetched = [];
     try {
@@ -316,23 +376,30 @@ class Subsonic {
         final lines = sl['line'] as List? ?? [];
         fetched = lines
             .whereType<Map<String, dynamic>>()
-            .map((l) => (
-                  startMs: (l['start'] ?? 0) as int,
-                  text: (l['value'] ?? '') as String,
-                ))
+            .map(
+              (l) => (
+                startMs: (l['start'] ?? 0) as int,
+                text: (l['value'] ?? '') as String,
+              ),
+            )
             .toList();
-        // 写缓存（整表封顶 400 首，超了丢最早的）
-        try {
-          final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
-              as Map<String, dynamic>;
-          m[songId] = [
-            for (final l in fetched) {'start': l.startMs, 'value': l.text}
-          ];
-          while (m.length > 400) {
-            m.remove(m.keys.first);
-          }
-          await sp.setString('lyrics_cache_json', jsonEncode(m));
-        } catch (_) {}
+        await (_lyricsWrite = _lyricsWrite.then((_) async {
+          try {
+            final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
+                as Map<String, dynamic>;
+            m[songId] = [
+              for (final line in fetched)
+                {'start': line.startMs, 'value': line.text},
+            ];
+            await sp.setString('lyrics_cache_json', jsonEncode(m));
+          } catch (_) {}
+        }));
+      }
+      if (fetched.isEmpty) {
+        await sp.setInt(
+          'lyrics_empty_$songId',
+          DateTime.now().millisecondsSinceEpoch,
+        );
       }
     } catch (_) {
       // 网络失败：读缓存兜底（离线仍可看）
@@ -343,7 +410,11 @@ class Subsonic {
   }
 
   // ---- persisted settings -------------------------------------------------
-  static Future<void> saveConn(String server, String user, String password) async {
+  static Future<void> saveConn(
+    String server,
+    String user,
+    String password,
+  ) async {
     final sp = await SharedPreferences.getInstance();
     await sp.setString('server', server);
     await sp.setString('user', user);
@@ -375,6 +446,22 @@ class Subsonic {
   }
 }
 
+Uri _streamUri(String server, String user, String password, String songId) {
+  final base = server.endsWith('/')
+      ? server.substring(0, server.length - 1)
+      : server;
+  return Uri.parse('$base/rest/stream.view').replace(
+    queryParameters: {
+      'u': user,
+      'v': '1.16.1',
+      'c': 'mini_player',
+      'f': 'json',
+      'id': songId,
+      'p': password,
+    },
+  );
+}
+
 class Song {
   final String id, title, artist, album;
   final String? coverId;
@@ -394,12 +481,18 @@ class Song {
     required this.streamUrl,
   });
 
-  factory Song.fromJson(Map<String, dynamic> s, String server, String user, String password) {
-    final q = Uri.encodeQueryComponent(user);
-    final stream =
-        '$server/rest/stream.view?u=$q&v=1.16.1&c=mini_player&f=json&id=${s['id']}&p=$password';
+  factory Song.fromJson(
+    Map<String, dynamic> s,
+    String server,
+    String user,
+    String password,
+  ) {
+    final id = s['id'] as String;
+    final stream = server.isEmpty
+        ? ''
+        : _streamUri(server, user, password, id).toString();
     return Song(
-      id: s['id'] as String,
+      id: id,
       title: (s['title'] ?? '') as String,
       artist: (s['artist'] ?? '') as String,
       album: (s['album'] ?? '') as String,
@@ -414,15 +507,15 @@ class Song {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'artist': artist,
-        'album': album,
-        if (coverId != null) 'coverArt': coverId,
-        if (duration != null) 'duration': duration,
-        if (size != null) 'size': size,
-        if (created != null) 'created': created,
-        if (streamUrl.isNotEmpty && !streamUrl.contains('stream.view'))
-          'streamUrl': streamUrl, // 云占位曲懒解析出的直链（恢复播放态用）
-      };
+    'id': id,
+    'title': title,
+    'artist': artist,
+    'album': album,
+    if (coverId != null) 'coverArt': coverId,
+    if (duration != null) 'duration': duration,
+    if (size != null) 'size': size,
+    if (created != null) 'created': created,
+    if (streamUrl.isNotEmpty && !streamUrl.contains('stream.view'))
+      'streamUrl': streamUrl, // 云占位曲懒解析出的直链（恢复播放态用）
+  };
 }

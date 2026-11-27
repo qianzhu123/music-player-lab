@@ -1,8 +1,8 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'audio_handler.dart';
 import 'confirm_dialog.dart';
+import 'cover_store.dart';
 import 'dialog_theme.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
@@ -170,15 +170,9 @@ class _AddSheetState extends State<_AddSheet> {
                   return CheckboxListTile(
                     dense: true,
                     value: sel,
-                    secondary: s.coverId != null
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: CachedNetworkImage(
-                                imageUrl: widget.client.coverUrl(s.coverId!, size: 80),
-                                width: 40, height: 40, fit: BoxFit.cover,
-                                errorWidget: (_, __, ___) =>
-                                    const Icon(Icons.music_note)))
-                        : const Icon(Icons.music_note),
+                    secondary: _PlaylistCover(
+                      client: widget.client, coverId: s.coverId, size: 40, radius: 4,
+                    ),
                     title: Text(s.title,
                         maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
                     subtitle: Text(s.artist,
@@ -456,18 +450,9 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                                   },
                                   child: ListTile(
                                     key: ValueKey('tile_${s.id}'),
-                                    leading: s.coverId != null
-                                        ? ClipRRect(
-                                            borderRadius: BorderRadius.circular(6),
-                                            child: CachedNetworkImage(
-                                                imageUrl: widget.client
-                                                    .coverUrl(s.coverId!, size: 120),
-                                                width: 48,
-                                                height: 48,
-                                                fit: BoxFit.cover,
-                                                errorWidget: (_, __, ___) => const Icon(
-                                                    Icons.music_note)))
-                                        : const Icon(Icons.music_note),
+                                    leading: _PlaylistCover(
+                                      client: widget.client, coverId: s.coverId, size: 48, radius: 6,
+                                    ),
                                     title: Text(s.title,
                                         maxLines: 1, overflow: TextOverflow.ellipsis),
                                     subtitle: Text(s.artist,
@@ -484,6 +469,45 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _PlaylistCover extends StatelessWidget {
+  final Subsonic client;
+  final String? coverId;
+  final double size;
+  final double radius;
+
+  const _PlaylistCover({
+    required this.client,
+    required this.coverId,
+    required this.size,
+    required this.radius,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const placeholder = Icon(Icons.music_note);
+    final id = coverId;
+    if (id == null) return placeholder;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: FutureBuilder(
+        key: ValueKey(id),
+        future: CoverStore.fileOf(id, 120),
+        builder: (context, snapshot) {
+          final local = snapshot.data;
+          if (local == null && !client.online) return placeholder;
+          return PlayerCover(
+            uri: local?.uri ?? Uri.parse(client.coverUrl(id, size: 120)),
+            placeholder: placeholder,
+            fit: BoxFit.cover,
+            width: size,
+            height: size,
+          );
+        },
+      ),
     );
   }
 }

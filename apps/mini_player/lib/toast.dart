@@ -17,7 +17,7 @@ import 'package:flutter/material.dart';
 /// 保留历史铁律：Overlay 版自带 Timer 硬超时，弹窗不会挂几十秒不消失。
 ///
 /// v2.9.64：同一时刻只保留一个 toast（单槽），新 toast 先移除旧槽。
-OverlayEntry? _activeToast;
+VoidCallback? _dismissActiveToast;
 
 void showAppToast(
   BuildContext context,
@@ -29,10 +29,7 @@ void showAppToast(
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
 
-  // 单槽：先收掉还挂着的上一枚（含它的 Timer——controller.dismissed 后
-  // 其 fade-out Timer 回调自己会短路返回）
-  _activeToast?.remove();
-  _activeToast = null;
+  _dismissActiveToast?.call();
 
   late final OverlayEntry entry;
   final controller = _ToastEntryController();
@@ -41,7 +38,7 @@ void showAppToast(
   void dismiss() {
     if (controller.dismissed) return;
     controller.dismissed = true;
-    if (_activeToast == entry) _activeToast = null;
+    _dismissActiveToast = null;
     entry.remove();
   }
 
@@ -70,7 +67,7 @@ void showAppToast(
   );
 
   overlay.insert(entry);
-  _activeToast = entry;
+  _dismissActiveToast = dismiss;
   // 硬超时兜底：普通提示 2.8s 自动收；带按钮的给 5s（够点）
   Timer(Duration(milliseconds: hasAction ? 5000 : 2800), dismiss);
 }
@@ -162,6 +159,7 @@ class _ToastPillState extends State<_ToastPill>
                       fontSize: 13.5,
                       height: 1.35,
                       fontWeight: FontWeight.w500,
+                      decoration: TextDecoration.none,
                     ),
                   ),
                 ),
@@ -174,7 +172,9 @@ class _ToastPillState extends State<_ToastPill>
                     onTap: widget.onAction,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 5),
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFF463F6B),
                         borderRadius: BorderRadius.circular(999),
@@ -185,6 +185,7 @@ class _ToastPillState extends State<_ToastPill>
                           color: Color(0xFFB9AEFF),
                           fontSize: 12.5,
                           fontWeight: FontWeight.bold,
+                          decoration: TextDecoration.none,
                         ),
                       ),
                     ),

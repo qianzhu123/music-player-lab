@@ -4,9 +4,9 @@ import 'dart:io' show File;
 import 'dart:ui' show ImageFilter;
 
 import 'package:audio_service/audio_service.dart' as asvc;
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'audio_handler.dart';
+import 'cover_store.dart';
 import 'background_store.dart';
 import 'lyrics_view.dart';
 import 'pinned_store.dart';
@@ -148,17 +148,26 @@ class _PlayerFullState extends State<PlayerFull>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(item?.title ?? '',
-                                maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.bold)),
+                            Text(
+                              item?.title ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                             const SizedBox(height: 6),
-                            Text(item?.artist ?? '',
-                                maxLines: 1, overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color: Colors.grey.shade400, fontSize: 14)),
+                            Text(
+                              item?.artist ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.grey.shade400,
+                                fontSize: 14,
+                              ),
+                            ),
                             const SizedBox(height: 10),
                             _MiniLyrics(
                               client: playerHandlerRef!.client,
@@ -431,10 +440,10 @@ class _VinylCover extends StatelessWidget {
                           ),
                           child: ClipOval(
                             child: uri != null
-                                ? CachedNetworkImage(
-                                    imageUrl: uri.toString(),
+                                ? PlayerCover(
+                                    uri: uri,
                                     fit: BoxFit.cover,
-                                    errorWidget: (_, __, ___) => const Icon(
+                                    placeholder: const Icon(
                                       Icons.album,
                                       size: 60,
                                       color: Colors.grey,
@@ -549,7 +558,8 @@ class _MiniLyricsState extends State<_MiniLyrics> {
     // v2.9.51：前奏期（还没有任何歌词行）保留一行高度（布局不跳），但
     // 不再显示「…」占位符（用户 11-23 点单：省略号不合理）——空白即可，
     // 区域本身可点击进歌词页。
-    if (ls == null || ls.isEmpty) return const SizedBox(height: 20, width: double.infinity);
+    if (ls == null || ls.isEmpty)
+      return const SizedBox(height: 20, width: double.infinity);
     final cur = (_curLine >= 0 && _curLine < ls.length)
         ? ls[_curLine].text
         : '';
@@ -611,58 +621,72 @@ class _ToneArm extends StatelessWidget {
           children: [
             // ---- 配重锤（轴心上方金属圆柱，QQ 同款）----
             Positioned(
-              left: 128, top: -34,
+              left: 128,
+              top: -34,
               child: Container(
-                width: 20, height: 40,
+                width: 20,
+                height: 40,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(6),
                   gradient: const LinearGradient(
                     begin: Alignment.centerLeft,
                     end: Alignment.centerRight,
                     colors: [
-                      Color(0xFF8A8A90), Color(0xFFE8E8EC),
-                      Color(0xFFB9B9BF), Color(0xFF6F6F75),
+                      Color(0xFF8A8A90),
+                      Color(0xFFE8E8EC),
+                      Color(0xFFB9B9BF),
+                      Color(0xFF6F6F75),
                     ],
                     stops: [0.0, 0.32, 0.62, 1.0],
                   ),
                   boxShadow: const [
                     BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 4, offset: Offset(2, 2)),
+                      color: Colors.black38,
+                      blurRadius: 4,
+                      offset: Offset(2, 2),
+                    ),
                   ],
                 ),
               ),
             ),
             // ---- 底座圆盘（轴心，QQ 同款白圆座）----
             Positioned(
-              left: 121, top: 1,
+              left: 121,
+              top: 1,
               child: Container(
-                width: 34, height: 34,
+                width: 34,
+                height: 34,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const RadialGradient(
                     center: Alignment(-0.35, -0.5),
                     radius: 1.15,
                     colors: [
-                      Color(0xFFF6F6F8), Color(0xFFC9C9CE),
+                      Color(0xFFF6F6F8),
+                      Color(0xFFC9C9CE),
                       Color(0xFF8D8D93),
                     ],
                     stops: [0.0, 0.55, 1.0],
                   ),
                   boxShadow: [
                     BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 7, offset: const Offset(2, 3)),
+                      color: Colors.black38,
+                      blurRadius: 7,
+                      offset: const Offset(2, 3),
+                    ),
                   ],
                 ),
                 child: Center(
                   child: Container(
-                    width: 11, height: 11,
+                    width: 11,
+                    height: 11,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: const Color(0xFF6E6E74),
                       border: Border.all(
-                          color: const Color(0xFFDFDFE4), width: 1.5),
+                        color: const Color(0xFFDFDFE4),
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
@@ -672,9 +696,11 @@ class _ToneArm extends StatelessWidget {
             // 杆：轴心(138,18) 直落肘点(138,248)，贝塞尔 S 弯到头罩心
             // (118,290)；头罩白色圆 (r9)，针从罩底 (118,300) 伸出 6px。
             const Positioned(
-              left: 0, top: 0,
+              left: 0,
+              top: 0,
               child: SizedBox(
-                width: 160, height: 320,
+                width: 160,
+                height: 320,
                 child: CustomPaint(painter: _ToneArmPainter()),
               ),
             ),
@@ -737,11 +763,13 @@ class _ToneArmPainter extends CustomPainter {
         stops: [0.0, 0.6, 1.0],
       ).createShader(Rect.fromCircle(center: head, radius: 9));
     canvas.drawCircle(head, 9, Paint()..color = Colors.black26);
-    canvas.drawCircle(
-        head.translate(0.8, 1.2), 9, shell); // 底影+主体微错位=立体
+    canvas.drawCircle(head.translate(0.8, 1.2), 9, shell); // 底影+主体微错位=立体
     // 罩上高光点
-    canvas.drawCircle(head.translate(-3, -3.5), 2.2,
-        Paint()..color = Colors.white.withValues(alpha: 0.85));
+    canvas.drawCircle(
+      head.translate(-3, -3.5),
+      2.2,
+      Paint()..color = Colors.white.withValues(alpha: 0.85),
+    );
 
     // 细针：从头罩底部斜向盘心伸出（v2.9.53：竖直针改为斜针，
     // 播放态落针更贴盘缘黑带，tmp/arm_geom_v53.py 验算）
@@ -1110,13 +1138,12 @@ class MiniBar extends StatelessWidget {
             leading: ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: uri != null
-                  ? CachedNetworkImage(
-                      imageUrl: uri.toString(),
+                  ? PlayerCover(
+                      uri: uri,
                       width: 42,
                       height: 42,
                       fit: BoxFit.cover,
-                      errorWidget: (_, __, ___) =>
-                          const Icon(Icons.album, size: 30),
+                      placeholder: const Icon(Icons.album, size: 30),
                     )
                   : const Icon(Icons.album, size: 30),
             ),

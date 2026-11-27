@@ -26,6 +26,22 @@ class OfflineStore {
   static const maxBytesKey = 'offline_max_bytes';
   static const defaultMaxBytes = 3 * 1024 * 1024 * 1024;
   static const _titleIndexKey = 'offline_title_index';
+  static const _libraryFilesKey = 'offline_library_files';
+  static final _downloads = <String, Future<bool>>{};
+  static Future<void> _indexWrite = Future<void>.value();
+
+  static Future<void> protectLibrary(List<Song> songs) async {
+    final index = await _loadIndex();
+    final files = <String>{
+      for (final song in songs) '${_safeName(song.id)}.mp3',
+    };
+    for (final song in songs) {
+      final previous = index[_metaKey(song.title, song.artist)];
+      if (previous != null) files.add(previous);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_libraryFilesKey, files.toList());
+  }
 
   static Future<Directory> _ensureDir() async {
     if (_dir != null) return _dir!;
@@ -47,8 +63,9 @@ class OfflineStore {
   static Future<Map<String, String>> _loadIndex() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      final m = jsonDecode(sp.getString(_titleIndexKey) ?? '{}')
-          as Map<String, dynamic>;
+      final m =
+          jsonDecode(sp.getString(_titleIndexKey) ?? '{}')
+              as Map<String, dynamic>;
       return m.map((k, v) => MapEntry(k, v as String));
     } catch (_) {
       return {};
@@ -63,14 +80,17 @@ class OfflineStore {
   }
 
   /// 入库时登记标题索引（downloadAll/importFile 完成后调用）。
-  static Future<void> indexSong(String songId, String title, String artist,
-      {String? fileName}) async {
-    try {
-      final m = await _loadIndex();
-      m[_metaKey(title, artist)] =
-          fileName ?? '${_safeName(songId)}.mp3';
-      await _saveIndex(m);
-    } catch (_) {}
+  static Future<void> indexSong(
+    String songId,
+    String title,
+    String artist, {
+    String? fileName,
+  }) async {
+    await (_indexWrite = _indexWrite.then((_) async {
+      final index = await _loadIndex();
+      index[_metaKey(title, artist)] = fileName ?? '${_safeName(songId)}.mp3';
+      await _saveIndex(index);
+    }));
   }
 
   /// 按 id 找不到时按 标题+歌手 兜底（Navidrome 重建库换 id 场景）。
@@ -82,7 +102,7 @@ class OfflineStore {
       if (fn == null) return null;
       final d = await _ensureDir();
       final f = File('${d.path}/$fn');
-      return await f.exists() ? fn : null;
+      return await f.exists() && await f.length() > 0 ? fn : null;
     } catch (_) {
       return null;
     }
@@ -99,10 +119,14 @@ class OfflineStore {
   }
 
   /// 该歌是否已在手机本地（离线可播）。id 未命中走标题索引兜底。
-  static Future<bool> exists(String songId,
-      {String title = '', String artist = ''}) async {
+  static Future<bool> exists(
+    String songId, {
+    String title = '',
+    String artist = '',
+  }) async {
     try {
-      if (await (await _fileOf(songId)).exists()) return true;
+      final direct = await _fileOf(songId);
+      if (await direct.exists() && await direct.length() > 0) return true;
       if (title.isEmpty) return false;
       final fn = await findByMeta(title, artist);
       return fn != null;
@@ -112,11 +136,14 @@ class OfflineStore {
   }
 
   /// 本地文件路径（播放器用）。id 未命中走标题索引兜底；找不到返回 null。
-  static Future<String?> pathOfSmart(String songId,
-      {String title = '', String artist = ''}) async {
+  static Future<String?> pathOfSmart(
+    String songId, {
+    String title = '',
+    String artist = '',
+  }) async {
     try {
       final byId = await _fileOf(songId);
-      if (await byId.exists()) return byId.path;
+      if (await byId.exists() && await byId.length() > 0) return byId.path;
       if (title.isEmpty) return null;
       final fn = await findByMeta(title, artist);
       if (fn == null) return null;
@@ -137,19 +164,22 @@ class OfflineStore {
     try {
       if (song.size == null || song.size! < 64 * 1024) return null;
       final d = await _ensureDir();
-      // 已被现役 id 占用的文件名先排除
-      final bound = <String>{};
-      await for (final f in d.list()) {
-        if (f is File && f.path.endsWith('.mp3')) {
-          bound.add(f.uri.pathSegments.last);
-        }
+      final prefs = await SharedPreferences.getInstance();
+      var bound = prefs.getStringList(_libraryFilesKey);
+      if (bound == null) {
+        final cached =
+            jsonDecode(prefs.getString('songs_cache_json') ?? '[]') as List;
+        bound = [
+          for (final item in cached) '${_safeName(item['id'] as String)}.mp3',
+        ];
       }
-      // 精确大小命中的候选（可以多首同名大小，全部收集）
+      final occupied = {...bound, ...(await _loadIndex()).values};
       final candidates = <File>[];
       await for (final f in d.list()) {
         if (f is! File || !f.path.endsWith('.mp3')) continue;
         final name = f.uri.pathSegments.last;
-        if (name == '${_safeName(song.id)}.mp3') continue; // 已在
+        if (name == '${_safeName(song.id)}.mp3' || occupied.contains(name))
+          continue;
         final len = await f.length();
         if (len == song.size) candidates.add(f);
       }
@@ -183,8 +213,11 @@ class OfflineStore {
   }
 
   /// 删除单曲的本地离线文件（曲库页删除时同步清掉，v2.9.47）。
-  static Future<void> removeFile(String songId,
-      {String title = '', String artist = ''}) async {
+  static Future<void> removeFile(
+    String songId, {
+    String title = '',
+    String artist = '',
+  }) async {
     try {
       final f = await _fileOf(songId);
       if (await f.exists()) await f.delete();
@@ -233,42 +266,98 @@ class OfflineStore {
   /// 全量下载到手机（跳过已有的）。逐首串行，回调汇报进度。
   /// 返回失败数（单首失败不中断整体）。
   static Future<int> downloadAll(
-      List<Song> songs, void Function(int done, int total, String title) onProgress) async {
-    final d = await _ensureDir();
-    int failed = 0, done = 0;
-    for (final song in songs) {
-      done++;
-      onProgress(done, songs.length, song.title);
-      final f = File('${d.path}/${_safeName(song.id)}.mp3');
-      if (await f.exists()) continue; // 已缓存：跳过
-      try {
-        final r = await http.get(Uri.parse(song.streamUrl))
-            .timeout(const Duration(minutes: 5));
-        if (r.statusCode != 200 || r.bodyBytes.isEmpty) {
-          failed++;
-          continue;
+    List<Song> songs,
+    void Function(int done, int total, String title) onProgress, {
+    bool Function()? shouldContinue,
+  }) async {
+    var failed = 0;
+    for (var i = 0; i < songs.length; i++) {
+      if (shouldContinue?.call() == false) break;
+      final song = songs[i];
+      onProgress(i + 1, songs.length, song.title);
+      final downloaded = await (_downloads.putIfAbsent(song.id, () async {
+        try {
+          return await _downloadSong(song, shouldContinue);
+        } finally {
+          _downloads.remove(song.id);
         }
-        // 先写临时文件再改名：中断不会留下半截文件冒充已缓存
-        final tmp = File('${f.path}.part');
-        await tmp.writeAsBytes(r.bodyBytes, flush: true);
-        await tmp.rename(f.path);
-        // v2.9.61：登记标题索引（id 重建后兜底命中）
-        // ignore: discarded_futures
-        indexSong(song.id, song.title, song.artist);
-      } catch (_) {
-        failed++;
-      }
+      }));
+      if (!downloaded) failed++;
     }
     await enforceLimit();
     return failed;
+  }
+
+  static Future<bool> _downloadSong(
+    Song song,
+    bool Function()? shouldContinue,
+  ) async {
+    File? partial;
+    final client = http.Client();
+    try {
+      if (await exists(song.id)) {
+        return true;
+      }
+      final file = await _fileOf(song.id);
+      final response = await client
+          .send(http.Request('GET', Uri.parse(song.streamUrl)))
+          .timeout(const Duration(seconds: 20));
+      final type = response.headers['content-type']?.split(';').first;
+      if (response.statusCode != 200 ||
+          (type != null &&
+              !type.startsWith('audio/') &&
+              !type.startsWith('video/') &&
+              type != 'application/octet-stream' &&
+              type != 'application/ogg')) {
+        return false;
+      }
+      partial = File('${file.path}.download.part');
+      final sink = partial.openWrite();
+      try {
+        await for (final bytes in response.stream.timeout(
+          const Duration(seconds: 20),
+        )) {
+          if (shouldContinue?.call() == false) return false;
+          sink.add(bytes);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      final length = await partial.length();
+      if (shouldContinue?.call() == false ||
+          length == 0 ||
+          (response.contentLength != null &&
+              length != response.contentLength)) {
+        return false;
+      }
+      await partial.rename(file.path);
+      await indexSong(song.id, song.title, song.artist);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close();
+      if (partial != null && await partial.exists()) {
+        try {
+          await partial.delete();
+        } on FileSystemException {
+          // The next attempt will overwrite the partial file.
+        }
+      }
+    }
   }
 
   /// 把已完整落盘的文件导入离线曲库（v2.9.37）：播完的歌自动转存
   /// （LockCaching 的缓存在 temp 目录，系统「清理缓存」会清掉——
   /// 转存到 files 目录后离线必播，这就是「播过的歌离线失灵」的根因）。
   /// 先写 .part 再改名，避免半截文件冒充已缓存。
-  static Future<bool> importFile(String songId, File src,
-      {String title = '', String artist = ''}) async {
+  static Future<bool> importFile(
+    String songId,
+    File src, {
+    String title = '',
+    String artist = '',
+  }) async {
     try {
       if (!await src.exists()) return false;
       final len = await src.length();
@@ -280,8 +369,7 @@ class OfflineStore {
       await tmp.rename(f.path);
       // v2.9.61：登记标题索引（id 重建后兜底命中）
       if (title.isNotEmpty) {
-        // ignore: discarded_futures
-        indexSong(songId, title, artist);
+        await indexSong(songId, title, artist);
       }
       await enforceLimit();
       return true;
@@ -295,15 +383,22 @@ class OfflineStore {
     try {
       final sp = await SharedPreferences.getInstance();
       final max = sp.getInt(maxBytesKey) ?? defaultMaxBytes;
+      final protected = (sp.getStringList(_libraryFilesKey) ?? []).toSet();
       final d = await _ensureDir();
       final files = <File>[];
       await for (final f in d.list()) {
-        if (f is File && f.path.endsWith('.mp3')) files.add(f);
+        if (f is File &&
+            f.path.endsWith('.mp3') &&
+            !protected.contains(f.uri.pathSegments.last)) {
+          files.add(f);
+        }
       }
       // 按 mtime 旧→新排：旧的先淘汰
-      files.sort((a, b) =>
-          (a.lastModifiedSync().millisecondsSinceEpoch)
-              .compareTo(b.lastModifiedSync().millisecondsSinceEpoch));
+      files.sort(
+        (a, b) => (a.lastModifiedSync().millisecondsSinceEpoch).compareTo(
+          b.lastModifiedSync().millisecondsSinceEpoch,
+        ),
+      );
       int total = 0;
       for (final f in files) {
         try {
@@ -333,7 +428,8 @@ class OfflineStore {
 
   static String fmtBytes(int b) {
     if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(0)} KB';
-    if (b < 1024 * 1024 * 1024) return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
+    if (b < 1024 * 1024 * 1024)
+      return '${(b / 1024 / 1024).toStringAsFixed(1)} MB';
     return '${(b / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 }

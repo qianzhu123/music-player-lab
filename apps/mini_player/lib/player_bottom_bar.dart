@@ -1,8 +1,8 @@
 import 'package:audio_service/audio_service.dart' as asvc;
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import 'audio_handler.dart';
+import 'cover_store.dart';
 import 'player_bar.dart' show playerHandlerRef;
 
 /// 共享底部迷你播放器（v2.9.15）：子页面 Scaffold.bottomNavigationBar
@@ -35,22 +35,27 @@ class PlayerBottomBar extends StatelessWidget {
                 leading: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: uri != null
-                      ? CachedNetworkImage(
-                          imageUrl: uri.toString(),
-                          width: 42, height: 42, fit: BoxFit.cover,
-                          errorWidget: (_, __, ___) =>
-                              const Icon(Icons.album, size: 30),
+                      ? PlayerCover(
+                          uri: uri,
+                          width: 42,
+                          height: 42,
+                          fit: BoxFit.cover,
+                          placeholder: const Icon(Icons.album, size: 30),
                         )
                       : const Icon(Icons.album, size: 30),
                 ),
-                title: Text(item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14)),
-                subtitle: Text(item.artist ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11)),
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14),
+                ),
+                subtitle: Text(
+                  item.artist ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
                 onTap: onOpenPlayer,
                 trailing: StreamBuilder<asvc.PlaybackState>(
                   stream: handler.playbackState,
@@ -64,8 +69,9 @@ class PlayerBottomBar extends StatelessWidget {
                           onPressed: playing ? handler.pause : handler.play,
                         ),
                         IconButton(
-                            icon: const Icon(Icons.skip_next),
-                            onPressed: handler.skipToNext),
+                          icon: const Icon(Icons.skip_next),
+                          onPressed: handler.skipToNext,
+                        ),
                       ],
                     );
                   },
@@ -104,21 +110,22 @@ class _DraggableProgressBarState extends State<DraggableProgressBar> {
           builder: (context, pos) {
             // 切歌闪 0 修复（v2.9.36）：player.duration 在 setAudioSource
             // 期间为 0，回退 mediaItem 预载时长
-            final dur = handler.player.duration ??
-                mi.data?.duration ??
-                Duration.zero;
+            final dur =
+                handler.player.duration ?? mi.data?.duration ?? Duration.zero;
             final cur = pos.data ?? Duration.zero;
-            final frac = _dragFrac ??
+            final frac =
+                _dragFrac ??
                 (dur.inMilliseconds > 0
-                    ? (cur.inMilliseconds / dur.inMilliseconds)
-                        .clamp(0.0, 1.0)
+                    ? (cur.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
                     : 0.0);
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onHorizontalDragStart: (d) =>
-                  setState(() => _dragFrac = _fracOf(d.localPosition.dx, context)),
+              onHorizontalDragStart: (d) => setState(
+                () => _dragFrac = _fracOf(d.localPosition.dx, context),
+              ),
               onHorizontalDragUpdate: (d) => setState(
-                  () => _dragFrac = _fracOf(d.localPosition.dx, context)),
+                () => _dragFrac = _fracOf(d.localPosition.dx, context),
+              ),
               onHorizontalDragEnd: (_) {
                 final f = _dragFrac;
                 if (f != null && dur.inMilliseconds > 0) {
@@ -147,10 +154,9 @@ class _DraggableProgressBarState extends State<DraggableProgressBar> {
                     LinearProgressIndicator(
                       value: frac,
                       minHeight: _dragFrac != null ? 6 : 3.5,
-                      backgroundColor: Theme.of(context)
-                          .colorScheme
-                          .outlineVariant
-                          .withValues(alpha: 0.35),
+                      backgroundColor: Theme.of(
+                        context,
+                      ).colorScheme.outlineVariant.withValues(alpha: 0.35),
                     ),
                   ],
                 ),

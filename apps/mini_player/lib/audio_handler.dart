@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show File, FileSystemException;
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color;
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'cover_store.dart';
 import 'offline_store.dart';
 import 'play_stats.dart';
 import 'subsonic.dart';
@@ -80,23 +81,25 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         _autoAdvance();
         return;
       }
-      playbackState.add(playbackState.value.copyWith(
-        controls: [
-          MediaControl.skipToPrevious,
-          if (playing) MediaControl.pause else MediaControl.play,
-          MediaControl.skipToNext,
-        ],
-        systemActions: const {MediaAction.seek},
-        processingState: switch (state) {
-          ProcessingState.idle => AudioProcessingState.idle,
-          ProcessingState.loading => AudioProcessingState.loading,
-          ProcessingState.buffering => AudioProcessingState.buffering,
-          ProcessingState.ready => AudioProcessingState.ready,
-          ProcessingState.completed => AudioProcessingState.completed,
-        },
-        playing: playing,
-        updatePosition: player.position,
-      ));
+      playbackState.add(
+        playbackState.value.copyWith(
+          controls: [
+            MediaControl.skipToPrevious,
+            if (playing) MediaControl.pause else MediaControl.play,
+            MediaControl.skipToNext,
+          ],
+          systemActions: const {MediaAction.seek},
+          processingState: switch (state) {
+            ProcessingState.idle => AudioProcessingState.idle,
+            ProcessingState.loading => AudioProcessingState.loading,
+            ProcessingState.buffering => AudioProcessingState.buffering,
+            ProcessingState.ready => AudioProcessingState.ready,
+            ProcessingState.completed => AudioProcessingState.completed,
+          },
+          playing: playing,
+          updatePosition: player.position,
+        ),
+      );
     });
   }
 
@@ -124,7 +127,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// 循环切换 顺序 → 随机 → 单曲循环，并持久化。
   Future<void> cyclePlayMode() async {
-    final next = PlayMode.values[(playMode.value.index + 1) % PlayMode.values.length];
+    final next =
+        PlayMode.values[(playMode.value.index + 1) % PlayMode.values.length];
     playMode.value = next;
     final sp = await SharedPreferences.getInstance();
     await sp.setString('play_mode', next.name);
@@ -203,22 +207,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     if (i < 0 || i >= songQueue.length) return; // end of queue
     index = i;
     final song = songQueue[i];
-    mediaItem.add(MediaItem(
-      id: song.id,
-      title: song.title,
-      artist: song.artist,
-      album: song.album,
-      duration: song.duration != null ? Duration(seconds: song.duration!) : null,
-      artUri: (song.coverId != null && client != null)
-          ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
-          : null,
-    ));
-    _saveResumeState(positionMs: 0); // 切歌即存（防最后一秒丢失）    // 本地离线曲库优先：文件在就绝对不碰网络（系统清缓存也不影响播放）
+    _sourceLoaded = false;
+    final selection = ++_playSelection;
+    unawaited(_publishSong(song, selection));
+    unawaited(_saveResumeState(positionMs: 0));
     String? localPath;
     try {
       // v2.9.61：id 未命中走标题索引兜底（Navidrome 重建库换 id 场景）
-      localPath = await OfflineStore.pathOfSmart(song.id,
-          title: song.title, artist: song.artist);
+      localPath = await OfflineStore.pathOfSmart(
+        song.id,
+        title: song.title,
+        artist: song.artist,
+      );
       // v2.9.66：双双失手时按文件大小配对孤儿文件（2.9.61 前入库的
       // 旧 id 文件无索引，id 重建后永久失联——「还没下载到手机」的
       // 实际来源之一）。配对成功即改名绑定，此后正常命中。
@@ -228,6 +228,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     } catch (_) {}
     // 云歌单占位曲（未入库、无直链）：懒解析一把，解出直链再播
     if (localPath == null &&
+        !_offline() &&
         song.streamUrl.isEmpty &&
         song.id.startsWith('cloud_') &&
         urlResolver != null) {
@@ -242,6 +243,7 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     // 不代表本次失败来自本地——在线拉流分支抛错时 localPath 仍是
     // 非 null，曾把网络失败误报成「本地文件读取失败」。用实际播放
     // 来源标记归因。
+    if (selection != _playSelection) return;
     bool playedFromLocal = false;
     try {
       if (localPath != null) {
@@ -251,57 +253,73 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         try {
           await player.setFilePath(localPath);
           playedFromLocal = true;
+        } on PlayerInterruptedException {
+          return;
         } catch (_) {
+          if (selection != _playSelection) return;
           try {
-            File(localPath).deleteSync();
+            await File(localPath).delete();
           } catch (_) {}
           localPath = null;
         }
       }
-      if (localPath == null && _offline()) {
-        // v2.9.47 纯离线（用户定调：离线播放绝不碰网络）：本地没有整曲文件
-        // 时，查 LockCaching 已完整落盘的缓存直接播文件，绝不发起网络请求
-        //（之前 LockCaching 离线仍先走网络 = 「Source error」根因）。
-        // 注意 cacheFile 路径按 URL 哈希——用重拼后的当前地址查。
-        _refreshStreamUrl(song);
-        final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
-            .cacheFile;
-        if (await file.exists()) {
-          await player.setFilePath(file.path);
-        } else {
-          throw Exception('offline-no-audio');
-        }
-      } else {
-        // 在线：streamUrl 可能带着旧服务器地址（电脑 IP 换了/换了 WiFi，
-        // 曲库缓存里存的是当时拼的 URL）——与当前登录 server 主机不一致时
-        // 按当前 client 重拼，否则「服务器明明在线却播放出错」。
-        _refreshStreamUrl(song);
-        // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
-        final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
-        try {
-          await player.setAudioSource(source);
-        } catch (e) {
-          // 网络拉流失败（中途断开等）：查 LockCaching 已完整落盘的缓存文件，
-          // 有就直接播文件；没有则换一个全新 source 重试一次（v2.9.49：
-          // 首次点未播过的歌闪退——LockCaching 内部代理竞态，重开一个
-          // source 即恢复，与用户实测「第二次点就正常」一致）
-          var file = await source.cacheFile;
-          if (!await file.exists()) {
-            // 换全新 source 重试一次（成功则落回正常流程继续 play）
-            try {
-              await player.setAudioSource(
-                  LockCachingAudioSource(Uri.parse(song.streamUrl)));
-            } catch (_) {}
-            file = await source.cacheFile;
-          }
+      if (localPath == null) {
+        if (_offline()) {
+          // v2.9.47 纯离线（用户定调：离线播放绝不碰网络）：本地没有整曲文件
+          // 时，查 LockCaching 已完整落盘的缓存直接播文件，绝不发起网络请求
+          //（之前 LockCaching 离线仍先走网络 = 「Source error」根因）。
+          // 注意 cacheFile 路径按 URL 哈希——用重拼后的当前地址查。
+          _refreshStreamUrl(song);
+          final file = await LockCachingAudioSource(
+            Uri.parse(song.streamUrl),
+          ).cacheFile;
           if (await file.exists()) {
             await player.setFilePath(file.path);
           } else {
-            rethrow;
+            throw Exception('offline-no-audio');
+          }
+        } else {
+          // 在线：streamUrl 可能带着旧服务器地址（电脑 IP 换了/换了 WiFi，
+          // 曲库缓存里存的是当时拼的 URL）——与当前登录 server 主机不一致时
+          // 按当前 client 重拼，否则「服务器明明在线却播放出错」。
+          _refreshStreamUrl(song);
+          // LockCachingAudioSource：边播边落盘，同一首第二次播（含离线）直接读缓存
+          final source = LockCachingAudioSource(Uri.parse(song.streamUrl));
+          try {
+            await player.setAudioSource(source);
+          } on PlayerInterruptedException {
+            return;
+          } catch (e) {
+            if (selection != _playSelection) return;
+            // 网络拉流失败（中途断开等）：查 LockCaching 已完整落盘的缓存文件，
+            // 有就直接播文件；没有则换一个全新 source 重试一次（v2.9.49：
+            // 首次点未播过的歌闪退——LockCaching 内部代理竞态，重开一个
+            // source 即恢复，与用户实测「第二次点就正常」一致）
+            var file = await source.cacheFile;
+            if (!await file.exists()) {
+              // 换全新 source 重试一次（成功则落回正常流程继续 play）
+              try {
+                await player.setAudioSource(
+                  LockCachingAudioSource(Uri.parse(song.streamUrl)),
+                );
+              } on PlayerInterruptedException {
+                return;
+              } catch (_) {
+                if (selection != _playSelection) return;
+                file = await source.cacheFile;
+                if (await file.exists()) {
+                  await player.setFilePath(file.path);
+                } else {
+                  rethrow;
+                }
+              }
+            } else {
+              await player.setFilePath(file.path);
+            }
           }
         }
       }
-      await player.play();
+      if (selection != _playSelection) return;
       _sourceLoaded = true;
       _cloudSkipStreak = 0; // 成功播放即清零连续跳过计数
       if (localPath != null) {
@@ -314,55 +332,34 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       }
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
-    } catch (e) {
-      // v2.9.65：本地文件 play() 阶段失败（setFilePath 只解析头，半截/
-      // 污染文件能过这关、play 时才炸）——隔离坏文件并兜底一次：
-      // 在线走 LockCaching 重拉，离线查已落盘缓存。此前直接报
-      // 「本地文件读取失败」且坏文件永久留在离线库（每次点都炸）。
-      if (playedFromLocal) {
-        final localCopy = localPath;
-        debugPrint('playAt: local file failed at play(), quarantine: $e');
-        try {
-          final bad = File(localCopy!);
-          final quarantine = '${bad.path}.bad';
-          try {
-            bad.rename(quarantine);
-          } catch (_) {
-            try {
-              bad.deleteSync();
-            } catch (_) {}
-          }
-        } catch (_) {}
-        try {
-          _refreshStreamUrl(song);
-          if (!_offline()) {
-            final src2 = LockCachingAudioSource(Uri.parse(song.streamUrl));
-            await player.setAudioSource(src2);
-            await player.play();
-            _sourceLoaded = true;
-            _cloudSkipStreak = 0;
-            unawaited(_persistToOffline(song)); // 好文件转存回离线库
-            _armCountListener(song);
-            _startListenTimer();
+      unawaited(
+        player.play().catchError((Object error) async {
+          if (selection != _playSelection || error is PlayerInterruptedException) {
             return;
-          } else {
-            final file =
-                await LockCachingAudioSource(Uri.parse(song.streamUrl))
-                    .cacheFile;
-            if (await file.exists()) {
-              await player.setFilePath(file.path);
-              await player.play();
-              _sourceLoaded = true;
-              _cloudSkipStreak = 0;
-              _armCountListener(song);
-              _startListenTimer();
+          }
+          _sourceLoaded = false;
+          if (playedFromLocal && error is PlayerException && localPath != null) {
+            try {
+              await File(localPath).rename('$localPath.bad');
+            } on FileSystemException {
+              // Retry without altering a file that could not be quarantined.
+            }
+            if (selection == _playSelection &&
+                !await File(localPath).exists()) {
+              await _playAt(i);
               return;
             }
           }
-        } catch (_) {
-          // 兜底也失败：落入常规报错（按真实来源归因，不再说「本地文件」）
-        }
-      }
+          if (selection == _playSelection) {
+            playError.value =
+                '「${song.title}」播放失败（${_playFailReason(error, hasLocal: playedFromLocal)}）';
+          }
+        }),
+      );
+    } on PlayerInterruptedException {
+      return;
+    } catch (e) {
+      if (selection != _playSelection) return;
       // 云歌单未入库曲（占位/VIP 解不出）：跳下一首让队列继续走
       // （连续跳满 30 停，防全 VIP 歌单无限打转）；
       // 本地曲库失败不跳片：停在当前曲，弹提示让用户自己决定。
@@ -397,18 +394,19 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       final deadline = DateTime.now().add(const Duration(minutes: 30));
       int lastLen = -1;
+      final file = await LockCachingAudioSource(Uri.parse(song.streamUrl)).cacheFile;
       while (DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(seconds: 5));
-        // 注意：cacheFile 路径由 URL 哈希决定，必须用与 _playAt 相同的
-        // streamUrl（旧地址重拼后的），否则轮询到的是另一个空缓存文件
-        final file = await LockCachingAudioSource(Uri.parse(song.streamUrl))
-            .cacheFile;
         if (!await file.exists()) continue;
         final len = await file.length();
         // 大小稳定（≥64KB）视为已完整，立即转存
         if (len >= 64 * 1024 && len == lastLen) {
-          await OfflineStore.importFile(song.id, file,
-              title: song.title, artist: song.artist);
+          await OfflineStore.importFile(
+            song.id,
+            file,
+            title: song.title,
+            artist: song.artist,
+          );
           return;
         }
         lastLen = len;
@@ -431,11 +429,40 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
         !song.streamUrl.contains('stream.view')) {
       return;
     }
-    final curHost = Uri.parse(c.server).host;
-    final urlHost = Uri.tryParse(song.streamUrl)?.host;
-    if (urlHost != null && urlHost != curHost) {
+    if (Uri.tryParse(song.streamUrl)?.path.endsWith('/rest/stream.view') ==
+        true) {
       song.streamUrl = c.streamUrlFor(song.id);
     }
+  }
+
+  int _playSelection = 0;
+
+  Future<void> _publishSong(Song song, int selection) async {
+    final coverId = song.coverId;
+    final c = client;
+    Uri? art;
+    if (coverId != null) {
+      final file =
+          await CoverStore.fileOf(coverId, 500) ??
+          await CoverStore.fileOf(coverId, 120);
+      art = file?.uri;
+      if (art == null && c != null && c.online) {
+        art = Uri.parse(c.coverUrl(coverId, size: 500));
+      }
+    }
+    if (selection != _playSelection) return;
+    mediaItem.add(
+      MediaItem(
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        album: song.album,
+        duration: song.duration == null
+            ? null
+            : Duration(seconds: song.duration!),
+        artUri: art,
+      ),
+    );
   }
 
   /// 播放失败原因归类（v2.9.36）：此前一律报「无本地缓存且连不上服务器」，
@@ -483,7 +510,8 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       if (delta > 0 && delta <= 2000) {
         _listenedMs += delta; // 正常推进；seek 向前跳变(>2s)不计
       }
-      final durMs = player.duration?.inMilliseconds ??
+      final durMs =
+          player.duration?.inMilliseconds ??
           (song.duration != null ? song.duration! * 1000 : 0);
       if (durMs > 0 && _listenedMs >= durMs * 0.8) {
         _countedThisSession = true;
@@ -507,19 +535,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       if (songQueue.isEmpty || index < 0 || index >= songQueue.length) return;
       final song = songQueue[index];
-      final pos =
-          positionMs >= 0 ? positionMs : player.position.inMilliseconds;
+      final pos = positionMs >= 0 ? positionMs : player.position.inMilliseconds;
       final queueJson = jsonEncode(
-          songQueue.take(_resumeQueueMax).map((s) => s.toJson()).toList());
+        songQueue.take(_resumeQueueMax).map((s) => s.toJson()).toList(),
+      );
       final sig = '$pos|${song.id}|${songQueue.length}';
       if (sig == _lastSavedSig) return; // 静止播放时零写入
       _lastSavedSig = sig;
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(_resumeKey, jsonEncode({
-        'queue': queueJson,
-        'index': index,
-        'positionMs': pos,
-      }));
+      await sp.setString(
+        _resumeKey,
+        jsonEncode({'queue': queueJson, 'index': index, 'positionMs': pos}),
+      );
     } catch (_) {} // 持久化失败绝不影响播放
   }
 
@@ -534,8 +561,14 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       final j = jsonDecode(raw) as Map<String, dynamic>;
       final arr = jsonDecode(j['queue'] as String) as List;
       final queue = arr
-          .map((e) => Song.fromJson(e as Map<String, dynamic>,
-              client?.server ?? '', client?.user ?? '', client?.password ?? ''))
+          .map(
+            (e) => Song.fromJson(
+              e as Map<String, dynamic>,
+              client?.server ?? '',
+              client?.user ?? '',
+              client?.password ?? '',
+            ),
+          )
           .toList();
       if (queue.isEmpty) return;
       final idx = (j['index'] as int?) ?? 0;
@@ -544,25 +577,18 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       index = idx;
       queueVersion.value++;
       final song = queue[idx];
-      mediaItem.add(MediaItem(
-        id: song.id,
-        title: song.title,
-        artist: song.artist,
-        album: song.album,
-        duration: song.duration != null
-            ? Duration(seconds: song.duration!)
-            : null,
-        artUri: (song.coverId != null && client != null)
-            ? Uri.parse(client!.coverUrl(song.coverId!, size: 500))
-            : null,
-      ));
+      final selection = ++_playSelection;
+      unawaited(_publishSong(song, selection));
       final posMs = (j['positionMs'] as int?) ?? 0;
       // 本地可播（离线曲库优先，其次 LockCaching 落盘缓存）：加载到暂停就绪，
       // seek 到退出时的进度；否则只展示歌曲信息，点播放走正常解析链路。
       String? localPath;
       try {
-        localPath = await OfflineStore.pathOfSmart(song.id,
-            title: song.title, artist: song.artist);
+        localPath = await OfflineStore.pathOfSmart(
+          song.id,
+          title: song.title,
+          artist: song.artist,
+        );
         // v2.9.66：孤儿配对修复（与 _playAt 同口径）
         localPath ??= song.size != null
             ? await OfflineStore.repairOrphan(song)
@@ -715,8 +741,10 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> play() async {
-    if (!_sourceLoaded && songQueue.isNotEmpty &&
-        index >= 0 && index < songQueue.length) {
+    if (!_sourceLoaded &&
+        songQueue.isNotEmpty &&
+        index >= 0 &&
+        index < songQueue.length) {
       await _playAt(index);
       return;
     }
