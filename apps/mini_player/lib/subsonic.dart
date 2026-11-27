@@ -111,7 +111,7 @@ class Subsonic {
   /// 未连接/离线直接回退本地缓存（不碰网络）；在线成功后刷新缓存。
   /// 成功后还会同步一次服务端排序（电脑管理页拖的顺序以服务端为准）。
   Future<List<Song>> allSongs() {
-    if (!online) return _cachedSongs();
+    if (!online) return cachedSongs();
     return _libraryRequest ??= _fetchLibrary().whenComplete(() {
       _libraryRequest = null;
     });
@@ -142,7 +142,7 @@ class Subsonic {
         }
         if (page.length < pageSize || added == 0) break;
       }
-      if (!online) return _cachedSongs();
+      if (!online) return cachedSongs();
       // 服务端顺序（电脑管理页拖动保存的）：拉取并缓存，离线也能按它排
       await syncServerOrder();
       final serverOrder = await serverOrderIds();
@@ -193,7 +193,7 @@ class Subsonic {
       // 在线标志下网络仍不通（离线/换了网络）：置回离线，
       // 后续请求直接走缓存不再等超时（v2.9.18 曲库离线打不开的根因）
       online = false;
-      return _cachedSongs();
+      return cachedSongs();
     }
   }
 
@@ -222,7 +222,7 @@ class Subsonic {
   }
 
   /// 本地缓存的全量列表（含上次保存的服务端顺序）。
-  Future<List<Song>> _cachedSongs() async {
+  Future<List<Song>> cachedSongs() async {
     final sp = await SharedPreferences.getInstance();
     final raw = sp.getString('songs_cache_json');
     if (raw == null) {

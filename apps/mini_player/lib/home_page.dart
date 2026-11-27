@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
 
@@ -200,7 +201,11 @@ class _HomePageState extends State<HomePage> {
                       client: widget.client,
                       handler: widget.handler,
                       connected: widget.connected,
-                      onBackRefresh: _count)));
+                      onCountChanged: (count) {
+                        if (mounted && localCount != count) {
+                          setState(() => localCount = count);
+                        }
+                      })));
             },
           ),
           const SizedBox(height: 12),
@@ -278,13 +283,13 @@ class LibraryPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
   final bool connected;
-  final VoidCallback? onBackRefresh;
+  final ValueChanged<int>? onCountChanged;
   const LibraryPage({
     super.key,
     required this.client,
     required this.handler,
     required this.connected,
-    this.onBackRefresh,
+    this.onCountChanged,
   });
 
   @override
@@ -293,6 +298,8 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage> {
   List<Song>? songs;
+  Future<void>? _libraryRefresh;
+  int _libraryEdits = 0;
   String filter = '';
   Set<String> pinnedIds = {}; // 置顶歌曲 id（v2.9.15，徽标展示用）
   final ScrollController _scroll = ScrollController();
@@ -338,12 +345,12 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void dispose() {
     ProgressHub.instance.removeListener(_onDlJobsChanged);
+    unawaited(_mediaSubscription.cancel());
     _scroll.dispose();
     _filterCtrl.dispose();
     super.dispose();
   }
-  // 每行 key → 上下文，用于滚动定位
-  final Map<String, GlobalKey> _rowKeys = {};
+  late final StreamSubscription<asvc.MediaItem?> _mediaSubscription;
   // 当前正在闪烁高亮的歌曲 id（边框闪两下）
   String? _flashingId;
   // 正在播放的歌是否在可视区外（右下角按钮的显示条件）
@@ -353,10 +360,9 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    _load();
-    _refreshPinned();
+    unawaited(_openLibrary());
     // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
-    widget.handler.mediaItem.listen(_onNowPlayingChanged);
+    _mediaSubscription = widget.handler.mediaItem.listen(_onNowPlayingChanged);
     _scroll.addListener(_updateOffscreen);
     // 从离线变为已连接（点了连接按钮）后自动重载列表，拿到服务端顺序
     _wasConnected = widget.connected;
@@ -417,12 +423,7 @@ class _LibraryPageState extends State<LibraryPage> {
       return;
     }
     // 经过搜索过滤后的实际行 index
-    final filtered = list
-        .where((s) =>
-            filter.isEmpty ||
-            s.title.toLowerCase().contains(filter.toLowerCase()) ||
-            s.artist.toLowerCase().contains(filter.toLowerCase()))
-        .toList();
+    final filtered = _filteredSongs;
     final idx = filtered.indexWhere((s) => s.id == _playingId);
     if (idx == -1) {
       if (!_playingOffscreen) setState(() => _playingOffscreen = true);
@@ -443,12 +444,7 @@ class _LibraryPageState extends State<LibraryPage> {
     if (id == null) return;
     final list = songs;
     if (list == null) return;
-    final filtered = list
-        .where((s) =>
-            filter.isEmpty ||
-            s.title.toLowerCase().contains(filter.toLowerCase()) ||
-            s.artist.toLowerCase().contains(filter.toLowerCase()))
-        .toList();
+    final filtered = _filteredSongs;
     final idx = filtered.indexWhere((s) => s.id == id);
     if (idx == -1 || !_scroll.hasClients) return;
     final target = (idx * _rowH)
@@ -461,41 +457,79 @@ class _LibraryPageState extends State<LibraryPage> {
     });
   }
 
-  Future<void> _load() async {
-    await ListStore.purgeExpired();
-    List<Song> s;
+  Future<void> _openLibrary() async {
+    final edits = _libraryEdits;
     try {
-      // online=false 时内部直接回退本地缓存（毫秒级），绝不傻等网络
-      s = await widget.client.allSongs();
+      final cached = await widget.client.cachedSongs();
+      await _showSongs(cached, unlessEditedSince: edits);
     } catch (_) {
-      if (mounted) {
-        setState(() => songs = []);
-        showAppToast(context, '本地无歌曲缓存：请先点右上角连接按钮连接一次服务器');
-      }
+      // A new installation may only have the server copy.
+    }
+    if (!mounted) return;
+    unawaited(ListStore.clearLegacyHidden());
+    if (widget.client.online || songs == null) await _load();
+  }
+
+  Future<void> _load() {
+    return _libraryRefresh ??= _refreshLibrary().whenComplete(() {
+      _libraryRefresh = null;
+    });
+  }
+
+  Future<void> _refreshLibrary() async {
+    final edits = _libraryEdits;
+    try {
+      final fresh = await widget.client.allSongs();
+      await _showSongs(fresh, unlessEditedSince: edits);
+    } catch (_) {
+      if (!mounted || songs != null) return;
+      setState(() => songs = []);
+      showAppToast(context, '本地无歌曲缓存：请先点右上角连接按钮连接一次服务器');
+    }
+  }
+
+  Future<void> _showSongs(
+    List<Song> available, {
+    required int unlessEditedSince,
+  }) async {
+    if (!mounted) return;
+    final sorted = await PinnedStore.apply(available, (song) => song.id);
+    final pinned = await PinnedStore.all();
+    if (!mounted || unlessEditedSince != _libraryEdits) {
       return;
     }
-    // v2.9.39 起废除隐藏名单：删除=服务端把文件移进 library_trash（真删），
-    // 扫描后所有端自然消失，不存在「隐藏却找不到」的状态。服务端列表即全量。
-    // 顺手清掉旧版本遗留的本地 hidden 记录（曾导致删了的歌又冒回来）。
-    await ListStore.clearLegacyHidden();
-    // 排序不再本地覆盖：allSongs 已按服务端顺序（电脑管理页拖动的顺序）
-    // 排好，本地顺序表彻底退役，两端一致。
-    var visible = s.toList();
-    // 置顶（v2.9.15）：置顶的固定在最上方（按置顶先后），其余保服务端顺序
-    visible = await PinnedStore.apply(visible, (s) => s.id);
-    if (mounted) setState(() => songs = visible);
-    // 列表加载完成后补一次可见性判定（否则按钮状态停在切歌时的旧值）
+    setState(() {
+      songs = sorted;
+      pinnedIds = pinned.toSet();
+    });
+    widget.onCountChanged?.call(sorted.length);
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateOffscreen());
   }
 
-  void _reorder(int oldI, int newI) {
+  bool _matchesFilter(Song song, String query) =>
+      song.title.toLowerCase().contains(query) ||
+      song.artist.toLowerCase().contains(query);
+
+  List<Song> get _filteredSongs {
+    final list = songs ?? const <Song>[];
+    final query = filter.toLowerCase();
+    if (query.isEmpty) return list;
+    return list.where((song) => _matchesFilter(song, query)).toList();
+  }
+
+  void _reorder(List<Song> rows, int oldI, int newI) {
     final list = (songs ?? []).toList();
-    // 下载占位行没有拖动手柄不会触发到这里；保险起见碰到 dl: 行直接忽略
-    if (oldI < list.length && list[oldI].id.startsWith('dl:')) return;
-    // ReorderableListView adjusts newI when dragging down; normalize:
-    if (newI > oldI) newI -= 1;
-    final song = list.removeAt(oldI);
-    list.insert(newI, song);
+    final moving = rows[oldI];
+    final oldIndex = list.indexWhere((song) => song.id == moving.id);
+    final movingDown = newI > oldI;
+    final target = rows[movingDown ? newI - 1 : newI];
+    final targetIndex = list.indexWhere((song) => song.id == target.id);
+    if (oldIndex < 0 || targetIndex < 0 || oldIndex == targetIndex) return;
+    _libraryEdits++;
+    list.removeAt(oldIndex);
+    final insertAt = targetIndex + (movingDown ? 1 : 0) -
+        (oldIndex < targetIndex ? 1 : 0);
+    list.insert(insertAt, moving);
     setState(() => songs = list);
     // 本地 + 服务端双写：电脑管理页和手机保持同一份顺序
     ListStore.saveOrder(list.map((s) => s.id).toList());
@@ -528,8 +562,10 @@ class _LibraryPageState extends State<LibraryPage> {
     final list = (songs ?? []).toList();
     final i = list.indexWhere((s) => s.id == song.id);
     if (i == -1) return;
-    setState(() => list.removeAt(i));
+    _libraryEdits++;
+    list.removeAt(i);
     setState(() => songs = list);
+    widget.onCountChanged?.call(list.length);
     // v2.9.47：本地离线音频一并删掉（服务器真删后缓存也该消失，
     // 否则回收站恢复前离线还能播到已删歌）
     try {
@@ -576,29 +612,15 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget build(BuildContext context) {
     // 下载中的歌拼成占位行排在最上面（v2.9.41：按下载完成后的样子展示，
     // 右侧是下载进度，点击提示下载中；下载完成 Navidrome 扫库后自然变真行）
+    final query = filter.toLowerCase();
     final dlSongs = dlJobs
         .map(_dlJobToSong)
         .whereType<Song>()
-        .where((s) =>
-            filter.isEmpty ||
-            s.title.toLowerCase().contains(filter.toLowerCase()) ||
-            s.artist.toLowerCase().contains(filter.toLowerCase()))
+        .where((song) => query.isEmpty || _matchesFilter(song, query))
         .toList();
-    final list = [
-      ...dlSongs,
-      ...(songs ?? [])
-          .where((s) =>
-              filter.isEmpty ||
-              s.title.toLowerCase().contains(filter.toLowerCase()) ||
-              s.artist.toLowerCase().contains(filter.toLowerCase()))
-          .toList(),
-    ];
-    return PopScope(
-      canPop: true,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) widget.onBackRefresh?.call();
-      },
-      child: Scaffold(
+    final filtered = _filteredSongs;
+    final list = dlSongs.isEmpty ? filtered : [...dlSongs, ...filtered];
+    return Scaffold(
       appBar: AppBar(
         title: Text('本地曲库${songs != null ? ' · ${(songs!.length + dlSongs.length)} 首' : ''}',
             style: const TextStyle(fontSize: 17)),
@@ -659,7 +681,8 @@ class _LibraryPageState extends State<LibraryPage> {
                     // 占位行没给手柄，天然拖不动；长按拖拽也用 proxyDecorator 路径
                     // 但 _reorder 里 dl: 行找不到对应歌曲时 no-op 保护）
                     buildDefaultDragHandles: false,
-                    onReorder: _reorder,
+                    onReorder: (oldIndex, newIndex) =>
+                        _reorder(list, oldIndex, newIndex),
                     scrollController: _scroll, // 绑定滚动监听（缺失导致回跳判定失灵）
                     physics: const AlwaysScrollableScrollPhysics(),
                     proxyDecorator: (child, index, anim) => ScaleTransition(
@@ -673,7 +696,6 @@ class _LibraryPageState extends State<LibraryPage> {
                     itemBuilder: (context, i) {
                       final key = ValueKey(list[i].id);
                       final song = list[i];
-                      _rowKeys[song.id] ??= GlobalKey();
                       final isFlashing = _flashingId == song.id;
                       // ---- 下载占位行（v2.9.41）：不可滑删、不可拖、点按提示下载中；
                       // 右侧显示下载进度（有总长=进度环+百分比，没有=转圈）----
@@ -744,7 +766,6 @@ class _LibraryPageState extends State<LibraryPage> {
                       // 行高锁死 76：_updateOffscreen/_jumpToPlaying 的数值
                       // 计算依赖 idx*76 的精确性，行高浮动会让判定失真
                       final row = Container(
-                        key: _rowKeys[song.id],
                         height: 76,
                         decoration: isFlashing
                             ? BoxDecoration(
@@ -844,7 +865,6 @@ class _LibraryPageState extends State<LibraryPage> {
                   ),
               ],
             ),
-      ),
     );
   }
 }

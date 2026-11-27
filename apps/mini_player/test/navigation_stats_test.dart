@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,11 +20,12 @@ class _TestLibrary extends Subsonic {
   _TestLibrary() : super(server: 'http://localhost', user: 'u', password: 'p');
 
   int libraryReads = 0;
+  Future<List<Song>>? pendingLibrary;
 
   @override
   Future<List<Song>> allSongs() async {
     libraryReads++;
-    return [];
+    return pendingLibrary ?? <Song>[];
   }
 }
 
@@ -53,6 +55,44 @@ Future<void> _checkOfflineSearch(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'local library shows cached songs while server refresh is pending',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'songs_cache_json': '[{"id":"cached","title":"Cached song"}]',
+      });
+      final refresh = Completer<List<Song>>();
+      final client = _TestLibrary()
+        ..online = true
+        ..pendingLibrary = refresh.future;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LibraryPage(
+            client: client,
+            handler: AudioHandler(AudioPlayer()),
+            connected: true,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(client.libraryReads, 1);
+      expect(find.text('Cached song'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'missing');
+      await tester.pump();
+      expect(find.text('Cached song'), findsNothing);
+      final replacement = Song.fromJson(
+        {'id': 'new', 'title': 'Missing from cache'},
+        '',
+        '',
+        '',
+      );
+      refresh.complete([replacement]);
+      await tester.pumpAndSettle();
+      expect(find.text('Missing from cache'), findsOneWidget);
+    },
+  );
 
   testWidgets('offline search opens a dialog without navigating', (
     tester,
