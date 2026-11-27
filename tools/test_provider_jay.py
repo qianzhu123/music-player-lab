@@ -1,6 +1,8 @@
 import io
+import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import provider_jay
@@ -39,4 +41,34 @@ class JayProviderTests(unittest.TestCase):
             self.assertEqual(
                 provider_jay._find_album_track(archive, "Album"),
                 ("Album.wav", (240.0, 0.0)),
+            )
+
+
+    def test_archive_download_resumes_and_advances_through_ranges(self):
+        chunk_size = 8 * 1024 * 1024
+        first_end = chunk_size + 1
+        total = first_end + 3
+
+        def response(data, content_range):
+            result = io.BytesIO(data)
+            result.status = 206
+            result.headers = {"Content-Range": content_range}
+            return result
+
+        scratch = provider_jay.ROOT / "tmp"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            dest = Path(directory) / "archive.part"
+            dest.write_bytes(b"AB")
+            first = response(b"C" * chunk_size, f"bytes 2-{first_end}/{total}")
+            second = response(b"DE", f"bytes {first_end + 1}-{total - 1}/{total}")
+            with patch.object(provider_jay.urllib.request, "urlopen",
+                              side_effect=[first, second]) as open_url:
+                done = provider_jay.http_download("https://example.com/album.zip",
+                                                  dest, size_hint=total)
+            self.assertEqual(done, total)
+            self.assertEqual(dest.read_bytes(), b"AB" + b"C" * chunk_size + b"DE")
+            self.assertEqual(
+                [call.args[0].get_header("Range") for call in open_url.call_args_list],
+                [f"bytes=2-{first_end}", f"bytes={first_end + 1}-{total - 1}"],
             )
