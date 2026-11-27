@@ -1,9 +1,6 @@
 {
- "versionCode": 87,
- "versionName": "2.9.65",
- "apk": "mini-player-v2.9.65.apk",
- "notes": "离线播放修复：本地文件在播放阶段失败时自动隔离坏文件并在线重拉/缓存兜底（此前坏文件永久留在离线库且每次报『本地文件读取失败』）；服务器下载管道加音频格式嗅探（拒绝落盘错误页伪装的 mp3）；聚合源下载补封面嵌入（搜索页有封面下载后没有的根因）；服务器播放统计已清零重来",
- "version": "2.9.65",
- "code": 87,
- "url": "mini-player-v2.9.65.apk"
+  "versionName": "2.9.66",
+  "versionCode": 88,
+  "apk": "mini-player-2.9.66+88.apk",
+  "notes": "Fix search-download toast loop, pure-text toast pill, offline orphan repair"
 }

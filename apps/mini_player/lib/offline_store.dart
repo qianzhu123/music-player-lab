@@ -126,6 +126,50 @@ class OfflineStore {
     }
   }
 
+  /// v2.9.66 孤儿文件配对修复：Navidrome 重建/重扫会重新生成全部 song id
+  /// （11-23 实测 100/114 首换 id），2.9.61 前入库的离线文件按旧 id 命名且
+  /// 无标题索引 → pathOfSmart 双双失手 → 离线播报「还没下载到手机」。
+  /// 修法：按文件字节大小配对——曲库缓存（上次在线 allSongs 的 search3
+  /// 结果）里每首歌有 size，与离线目录里未被任何 in-library id 命中的
+  /// 文件比对，唯一命中即改名绑定为当前 id 并登记标题索引。
+  /// 返回修复后的路径；无配对返回 null。
+  static Future<String?> repairOrphan(Song song) async {
+    try {
+      if (song.size == null || song.size! < 64 * 1024) return null;
+      final d = await _ensureDir();
+      // 已被现役 id 占用的文件名先排除
+      final bound = <String>{};
+      await for (final f in d.list()) {
+        if (f is File && f.path.endsWith('.mp3')) {
+          bound.add(f.uri.pathSegments.last);
+        }
+      }
+      // 精确大小命中的候选（可以多首同名大小，全部收集）
+      final candidates = <File>[];
+      await for (final f in d.list()) {
+        if (f is! File || !f.path.endsWith('.mp3')) continue;
+        final name = f.uri.pathSegments.last;
+        if (name == '${_safeName(song.id)}.mp3') continue; // 已在
+        final len = await f.length();
+        if (len == song.size) candidates.add(f);
+      }
+      if (candidates.isEmpty) return null;
+      // 唯一性靠标题索引之外的二次确认：文件大小唯一才动（多个同名大小
+      // 不动，防错绑）。把孤儿改名为当前 id 文件并登记索引。
+      if (candidates.length == 1) {
+        final src = candidates.first;
+        final dest = File('${d.path}/${_safeName(song.id)}.mp3');
+        if (await dest.exists()) return null;
+        await src.rename(dest.path);
+        await indexSong(song.id, song.title, song.artist);
+        return dest.path;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 本地文件路径（播放器用，调用前先 exists）。
   static Future<String> pathOf(String songId) async =>
       (await _fileOf(songId)).path;

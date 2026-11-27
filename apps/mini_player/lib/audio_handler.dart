@@ -219,6 +219,12 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       // v2.9.61：id 未命中走标题索引兜底（Navidrome 重建库换 id 场景）
       localPath = await OfflineStore.pathOfSmart(song.id,
           title: song.title, artist: song.artist);
+      // v2.9.66：双双失手时按文件大小配对孤儿文件（2.9.61 前入库的
+      // 旧 id 文件无索引，id 重建后永久失联——「还没下载到手机」的
+      // 实际来源之一）。配对成功即改名绑定，此后正常命中。
+      localPath ??= song.size != null
+          ? await OfflineStore.repairOrphan(song)
+          : null;
     } catch (_) {}
     // 云歌单占位曲（未入库、无直链）：懒解析一把，解出直链再播
     if (localPath == null &&
@@ -557,6 +563,10 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       try {
         localPath = await OfflineStore.pathOfSmart(song.id,
             title: song.title, artist: song.artist);
+        // v2.9.66：孤儿配对修复（与 _playAt 同口径）
+        localPath ??= song.size != null
+            ? await OfflineStore.repairOrphan(song)
+            : null;
       } catch (_) {}
       if (localPath != null) {
         final dur = await player.setFilePath(localPath);

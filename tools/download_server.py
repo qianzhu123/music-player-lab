@@ -1546,14 +1546,38 @@ class Handler(BaseHTTPRequestHandler):
             # v2.9.52：标记曲库已存在（归一化 title+artist 匹配）。
             # 删除过的歌重搜时 app 端据此撤销 stale 对号、放行重新下载
             # （此前本地 _doneBook 永久记账，删了歌对号还挂着无法重下）。
+            # v2.9.66：匹配口径改「剥括号内容」——qq 行带译名后缀
+            # '하루하루 (一天一天) / BIGBANG (빅뱅)'，_norm_txt 只剥括号
+            # 符号不剥内容，与曲库 '하루하루 / BIGBANG' 永不相等 →
+            # installed 恒 false → 用户反复点下载 → 服务端 dest.exists()
+            # 秒回 done → 「已下载入库」toast 无限循环（用户实锤）。
+            _QUALIFIER = re.compile(
+                r"live|ver\.?|version|remaster|remix|cover|acoustic|demo|"
+                r"inst|karaoke|edit|mix|钢琴|吉他|伴奏|翻唱|女声|男声|现场|"
+                r"演唱会|纯音乐|版|演出", re.I)
+
+            def _core_txt(s: str) -> str:
+                # 只剥译名类括号；限定词括号（Live/Remix/女声版…）保留，
+                # 否则 '(一天一天) (Live)' 会被剥成与录音室版同键 → 误标
+                # 已入库、用户点 Live 版放行不了（假阳性）。
+                s = re.sub(r"（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]",
+                           lambda m: " " if not _QUALIFIER.search(m.group(0))
+                           else m.group(0),
+                           (s or ""))
+                return _norm_txt(s)
+
             try:
+                # v2.9.66 补丁：不能用搜索词去 Navidrome 定向查——本地曲库
+                # 存的是原名（'하루하루'），搜索词是中文译名（'一天一天'）
+                # 时命中 0 条，have 恒空，installed 恒 false（实测复现）。
+                # 曲库仅百余首，直接全量拉取构建 have，与搜索词无关。
                 have = {
-                    _norm_txt(f"{s.get('artist', '')} - {s.get('title', '')}")
-                    for s in _nav_search(kw, 50)
+                    _core_txt(f"{s.get('artist', '')} - {s.get('title', '')}")
+                    for s in _nav_search("", 1000)
                 }
                 for r in out:
                     r["installed"] = (
-                        _norm_txt(f"{r.get('artist', '')} - {r.get('title', '')}")
+                        _core_txt(f"{r.get('artist', '')} - {r.get('title', '')}")
                         in have
                     )
             except Exception as e:

@@ -255,10 +255,15 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           _doneAt[k] = DateTime.now();
           // 完成 moment：toast 告知已入库（v2.9.30）+ 本地永久记账（对号不消失）
           final name = '${item['name']}';
-          if (!_doneBook.containsKey(k)) _doneBook[k] = DateTime.now().millisecondsSinceEpoch;
+          // v2.9.66：toast 只在「第一次见到这个 job 完成」时弹（以 _doneBook
+          // 为准，持久化）。旧实现只靠内存 _toastNames 挡——重进页面/重启
+          // app 后 _toastNames 清空，但服务端 job 的 90s 终态窗口还在，
+          // 每次进页都弹一遍「已下载入库」（用户实锤无限循环）。
+          final firstDone = !_doneBook.containsKey(k);
+          if (firstDone) _doneBook[k] = DateTime.now().millisecondsSinceEpoch;
           _pendingBook.remove(k);
           _saveBooks();
-          if (mounted && !_toastNames.contains(name)) {
+          if (mounted && firstDone && !_toastNames.contains(name)) {
             _toastNames.add(name);
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
             Future.delayed(const Duration(seconds: 95), () => _toastNames.remove(name));
