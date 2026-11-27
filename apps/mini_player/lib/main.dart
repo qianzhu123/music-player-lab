@@ -12,7 +12,8 @@ import 'delete_queue.dart';
 import 'offline_store.dart';
 import 'background_store.dart';
 import 'play_stats.dart';
-import 'player_bar.dart' show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
+import 'player_bar.dart'
+    show MiniBar, PlayerBarHolder, PlayerProgressBar, setHandlerRef;
 import 'progress_hub.dart' show ProgressHub;
 import 'home_page.dart';
 import 'mine_page.dart';
@@ -31,9 +32,11 @@ Future<void> main() async {
       final dir = await getApplicationDocumentsDirectory();
       final f = File('${dir.path}/crash_log.txt');
       final old = await f.exists() ? await f.length() : 0;
-      final buf = StringBuffer('\n[${DateTime.now().toIso8601String()}] '
-          'FlutterError\n${details.exceptionAsString()}\n'
-          '${details.stack ?? ''}\n');
+      final buf = StringBuffer(
+        '\n[${DateTime.now().toIso8601String()}] '
+        'FlutterError\n${details.exceptionAsString()}\n'
+        '${details.stack ?? ''}\n',
+      );
       if (old > 20 * 1024) await f.writeAsString('', mode: FileMode.write);
       await f.writeAsString(buf.toString(), mode: FileMode.append);
     } catch (_) {}
@@ -46,8 +49,10 @@ Future<void> main() async {
           final dir = await getApplicationDocumentsDirectory();
           final f = File('${dir.path}/crash_log.txt');
           final old = await f.exists() ? await f.length() : 0;
-          final buf = StringBuffer('\n[${DateTime.now().toIso8601String()}] '
-              'Uncaught\n$e\n$st\n');
+          final buf = StringBuffer(
+            '\n[${DateTime.now().toIso8601String()}] '
+            'Uncaught\n$e\n$st\n',
+          );
           if (old > 20 * 1024) await f.writeAsString('', mode: FileMode.write);
           await f.writeAsString(buf.toString(), mode: FileMode.append);
         } catch (_) {}
@@ -158,9 +163,13 @@ class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
   const _FadePageTransitionsBuilder();
 
   @override
-  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context,
-      Animation<double> animation, Animation<double> secondaryAnimation,
-      Widget child) {
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
     // 新页面：淡入 + 轻微上移（有层次但不横移）
     final curved = CurvedAnimation(parent: animation, curve: Curves.easeOut);
     return FadeTransition(
@@ -185,7 +194,9 @@ class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
 /// ② 对话框/底部弹层统一圆角+悬浮阴影，脱离系统默认灰盒样式。
 ThemeData _baseTheme(Brightness brightness) {
   final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF6750FF), brightness: brightness);
+    seedColor: const Color(0xFF6750FF),
+    brightness: brightness,
+  );
   return ThemeData(
     colorScheme: colorScheme,
     useMaterial3: true,
@@ -199,9 +210,7 @@ ThemeData _baseTheme(Brightness brightness) {
     dialogTheme: DialogThemeData(
       backgroundColor: colorScheme.surface,
       elevation: 8,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: colorScheme.inverseSurface,
@@ -275,6 +284,7 @@ class RootPage extends StatefulWidget {
 
 class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   Subsonic? client;
+
   /// 连接状态：app 启动绝不自动连服务器——本地缓存直接进主界面，
   /// 「连接」按钮手动触发；连接后搜索下载/收藏/更新检查才可用。
   bool connecting = false;
@@ -307,7 +317,9 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     _bgTimer?.cancel();
     final b = _bg;
     if (b == null || b.mode != 'carousel' || b.files.length < 2) return;
-    _bgTimer = Timer.periodic(Duration(minutes: b.intervalMin.clamp(1, 60)), (_) async {
+    _bgTimer = Timer.periodic(Duration(minutes: b.intervalMin.clamp(1, 60)), (
+      _,
+    ) async {
       final f = await b.advanceCarousel();
       BackgroundStore.active.value = f;
     });
@@ -340,26 +352,40 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   /// 实测坑：锁屏/WiFi 切换回来后 online 标志还是 true 但链路已死，
   /// 请求全挂超时；这里静默复核，死了就自动回连（不弹转圈）。
   @override
-  Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
-    if (state == AppLifecycleState.resumed && client != null) {
-      _checkUpdateIfDue(client!.server);
-      final c = client!;
-      if (c.online || await Subsonic.wasConnected()) {
-        final ok = await c.ping();
-        if (ok) {
-          if (mounted && !c.online) setState(() => c.online = true);
-        } else if (c.online && mounted) {
-          // 标记在线但 ping 不通：降级到离线态（横幅可手点重连），
-          // 避免后续每个请求都傻等超时
-          setState(() => c.online = false);
-        }
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final c = client;
+    if (state == AppLifecycleState.resumed && c != null) {
+      unawaited(_checkUpdateIfDue(c.server));
+      unawaited(_refreshOfflineLibrary(c));
+    }
+  }
+
+  bool _refreshingLibrary = false;
+
+  Future<void> _refreshOfflineLibrary(Subsonic c) async {
+    if (_refreshingLibrary || connecting) return;
+    _refreshingLibrary = true;
+    try {
+      if (!c.online) {
+        if (!await Subsonic.wasConnected() || !await c.ping()) return;
+        if (!mounted || client != c || !await Subsonic.wasConnected()) return;
+        if (!mounted || client != c) return;
+        setState(() => c.online = true);
       }
+      await c.allSongs();
+    } catch (error) {
+      debugPrint('Offline library refresh failed: ${error.runtimeType}');
+    } finally {
+      if (mounted && client == c) setState(() {});
+      _refreshingLibrary = false;
     }
   }
 
   Future<void> _loadSaved() async {
     final c = await Subsonic.load();
     if (c == null) return; // 从未登录过：显示连接按钮页
+    if (!mounted) return;
+    _configureLibrarySync(c);
     widget.handler.client = c;
     if (mounted) setState(() => client = c);
     // 恢复上次播放状态（v2.9.24）：首页播放条重现退出时的歌与进度（暂停态）。
@@ -380,48 +406,76 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         // v2.9.47：冷启动回连成功同样补发离线删除（静默）
         // ignore: discarded_futures
         DeleteQueue.flush(serverBase(c.server)).then((_) {}, onError: (_) {});
-        // v2.9.46：冷启动自动回连成功后同样补封面预取（静默）
-        // ignore: discarded_futures
-        c.allSongs().then((songs) {
-          // ignore: discarded_futures
-          CoverStore.prefetchAll(songs, c).then((_) {}, onError: (_) {});
-          // v2.9.47：冷启动回连成功同样后台整库下载（静默）
-          _autoDownloadLibrary(c, songs);
-        }, onError: (_) {});
+        unawaited(c.allSongs().then<void>((_) {}, onError: (_) {}));
       }
     }
   }
 
-  /// 连接成功后自动把本地曲库全部下载到手机（v2.9.47 用户点单：
-  /// 「下载的时候理应将全部展示的内容下载，而不是需要点击播放再重新
-  /// 获取」——离线的意义在于内容整个在本地）。串行逐首、跳过已有，
-  /// 进度走全局横幅；失败静默（下一轮连接再补）。防并发：一次只跑一轮。
-  static bool _libraryDlRunning = false;
-  static Future<void> _autoDownloadLibrary(Subsonic c, List<Song> songs) async {
-    if (_libraryDlRunning || songs.isEmpty) return;
-    _libraryDlRunning = true;
+  List<Song>? _pendingLibrary;
+  bool _librarySyncRunning = false;
+  Timer? _libraryRefresh;
+
+  void _configureLibrarySync(Subsonic c) {
+    c.onLibraryLoaded = (songs) {
+      _pendingLibrary = songs;
+      if (!_librarySyncRunning) unawaited(_syncOfflineLibrary(c));
+    };
+    _libraryRefresh?.cancel();
+    _libraryRefresh = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted) unawaited(_refreshOfflineLibrary(c));
+    });
+  }
+
+  Future<void> _syncOfflineLibrary(Subsonic c) async {
+    _librarySyncRunning = true;
     try {
-      final cached = await OfflineStore.cachedIds();
-      final todo = songs.where((s) => !cached.contains(s.id)).toList();
-      if (todo.isEmpty) return;
-      final total = todo.length;
-      int done = 0, failed = 0;
-      for (final s in todo) {
-        done++;
-        ProgressHub.instance
-            .setCache(done: done, total: total, title: s.title);
-        final r = await OfflineStore.downloadAll([s], (_, __, ___) {});
-        if (r != 0) failed++;
+      while (mounted && c.online && _pendingLibrary != null) {
+        final songs = _pendingLibrary!;
+        _pendingLibrary = null;
+        await OfflineStore.protectLibrary(songs);
+        await Future.wait([
+          _downloadLibraryAudio(c, songs),
+          CoverStore.prefetchAll(songs, c),
+          _prefetchLibraryLyrics(c, songs),
+        ]);
       }
-      ProgressHub.instance.endCache();
-      // 下载完通知曲库缓存刷新（下一次 allSongs 走网络时自然更新）
-      if (failed > 0) {
-        debugPrint('autoDownloadLibrary: $failed/$total failed');
-      }
-    } catch (_) {
-      ProgressHub.instance.endCache();
+    } catch (error) {
+      debugPrint('Offline library sync failed: ${error.runtimeType}');
     } finally {
-      _libraryDlRunning = false;
+      _librarySyncRunning = false;
+    }
+  }
+
+  Future<void> _prefetchLibraryLyrics(Subsonic c, List<Song> songs) async {
+    for (var i = 0; i < songs.length && c.online; i += 4) {
+      await Future.wait(songs.skip(i).take(4).map((song) => c.lyrics(song.id)));
+    }
+  }
+
+  Future<void> _downloadLibraryAudio(Subsonic c, List<Song> songs) async {
+    final missing = <Song>[];
+    for (final song in songs) {
+      if (!c.online) return;
+      if (!await OfflineStore.exists(song.id)) {
+        missing.add(song);
+      }
+    }
+    if (missing.isEmpty) return;
+    try {
+      final failed = await OfflineStore.downloadAll(
+        missing,
+        (done, total, title) => ProgressHub.instance.setCache(
+          done: done,
+          total: total,
+          title: title,
+        ),
+        shouldContinue: () => mounted && c.online,
+      );
+      if (failed > 0) {
+        debugPrint('Offline library audio: $failed/${missing.length} failed');
+      }
+    } finally {
+      ProgressHub.instance.endCache();
     }
   }
 
@@ -447,21 +501,12 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       DeleteQueue.flush(serverBase(c.server)).then((n) {
         if (n > 0 && mounted) {
           // v2.9.60：恢复提示（用户点单：不能静默），样式由新 toast 承载
-          showAppToast(context, '已同步 $n 首离线期间的删除',
-              kind: AppToastKind.success);
+          showAppToast(context, '已同步 $n 首离线期间的删除', kind: AppToastKind.success);
           // ignore: discarded_futures
           c.allSongs().then((_) {}, onError: (_) {}); // 刷新曲库缓存
         }
       }, onError: (_) {});
-      // v2.9.46：连接成功后后台预取全库封面进本地（离线封面完整可见，
-      // 用户点单「本地曲库的都应该离线可播/可见」）。失败静默。
-      // v2.9.47：顺带后台整库下载（用户点单：连接即全量下载，不靠播放触发）
-      // ignore: discarded_futures
-      c.allSongs().then((songs) {
-        // ignore: discarded_futures
-        CoverStore.prefetchAll(songs, c).then((_) {}, onError: (_) {});
-        _autoDownloadLibrary(c, songs);
-      }, onError: (_) {});
+      unawaited(c.allSongs().then<void>((_) {}, onError: (_) {}));
       // 播放统计多设备合并：拉其他设备流水加进本地 + 推本机快照
       // （fire-and-forget：失败静默，本地数据不受影响）
       final u = Uri.parse(c.server);
@@ -469,13 +514,12 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       final gained = await PlayStats.syncFromServer(statsBase);
       // v2.9.60：恢复连接成功提示（用户点单：连接成功不该静默），
       // 同步了几条也一并说清；样式走新 toast。
-      if (mounted) {
+      if (mounted && c.online) {
         showAppToast(
-            context,
-            gained > 0
-                ? '已连接服务器，合并 $gained 条播放记录'
-                : '已连接服务器',
-            kind: AppToastKind.success);
+          context,
+          gained > 0 ? '已连接服务器，合并 $gained 条播放记录' : '已连接服务器',
+          kind: AppToastKind.success,
+        );
       }
     } else {
       showAppToast(context, '连不上 ${c.server}，检查电脑服务是否在跑 / 是否同一 WiFi');
@@ -488,6 +532,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     final c = client;
     if (c == null) return;
     setState(() => c.online = false);
+    _pendingLibrary = null;
+    unawaited(Subsonic.setWasConnected(false));
     showAppToast(context, '已断开，使用本地缓存');
   }
 
@@ -511,6 +557,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     _bgTimer?.cancel();
+    _libraryRefresh?.cancel();
+    client?.onLibraryLoaded = null;
     WidgetsBinding.instance.removeObserver(this);
     widget.handler.playError.removeListener(_showPlayError);
     super.dispose();
@@ -519,10 +567,16 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (client == null) {
-      return LoginPage(onOk: (c) => setState(() {
-        widget.handler.client = c;
-        client = c;
-      }));
+      return LoginPage(
+        onOk: (c) {
+          _configureLibrarySync(c);
+          setState(() {
+            widget.handler.client = c;
+            client = c;
+          });
+          unawaited(c.allSongs().then<void>((_) {}, onError: (_) {}));
+        },
+      );
     }
     final connected = client!.online;
     // 全局下载/缓存进度轮询（v2.9.26）：连接时开，断开即停
@@ -557,17 +611,23 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         children: [
           MiniBar(
             client: client!,
-            onOpenPlayer: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const PlayerBarHolder()),
-            ),
+            onOpenPlayer: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const PlayerBarHolder())),
           ),
           const PlayerProgressBar(),
           NavigationBar(
             selectedIndex: tab,
             onDestinationSelected: (i) => setState(() => tab = i),
             destinations: const [
-              NavigationDestination(icon: Icon(Icons.music_note_outlined), label: '首页'),
-              NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+              NavigationDestination(
+                icon: Icon(Icons.music_note_outlined),
+                label: '首页',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.person_outline),
+                label: '我的',
+              ),
             ],
           ),
         ],
@@ -607,6 +667,7 @@ class _LoginPageState extends State<LoginPage> {
       await c.pingChecked();
       c.online = true;
       await Subsonic.saveConn(c.server, c.user, c.password);
+      await Subsonic.setWasConnected(true);
       widget.onOk(c);
     } catch (e) {
       setState(() {
@@ -625,15 +686,22 @@ class _LoginPageState extends State<LoginPage> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            TextField(controller: server, decoration: const InputDecoration(labelText: '服务器地址')),
-            const SizedBox(height: 12),
-            TextField(controller: user, decoration: const InputDecoration(labelText: '用户名')),
+            TextField(
+              controller: server,
+              decoration: const InputDecoration(labelText: '服务器地址'),
+            ),
             const SizedBox(height: 12),
             TextField(
-                controller: password,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: '密码'),
-                onSubmitted: (_) => _go()),
+              controller: user,
+              decoration: const InputDecoration(labelText: '用户名'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: password,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: '密码'),
+              onSubmitted: (_) => _go(),
+            ),
             const SizedBox(height: 24),
             if (err != null)
               Padding(

@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/painting.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'subsonic.dart';
@@ -39,6 +40,10 @@ class CoverStore {
     try {
       final f = await _fileOf(coverId, size);
       if (await f.exists() && await f.length() > 0) return f;
+      if (size == 120) {
+        final full = await _fileOf(coverId, 500);
+        if (await full.exists() && await full.length() > 0) return full;
+      }
     } catch (_) {}
     return null;
   }
@@ -48,10 +53,16 @@ class CoverStore {
     final local = await fileOf(coverId, size);
     if (local != null) return local;
     try {
-      final r = await http.get(
-          Uri.parse(client.coverUrl(coverId, size: size)),
-          headers: const {'User-Agent': 'mini_player'});
-      if (r.statusCode == 200 && r.bodyBytes.length > 128) {
+      if (!client.online) return null;
+      final r = await http
+          .get(
+            Uri.parse(client.coverUrl(coverId, size: size)),
+            headers: const {'User-Agent': 'mini_player'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200 &&
+          (r.headers['content-type']?.startsWith('image/') ?? false) &&
+          r.bodyBytes.isNotEmpty) {
         final f = await _fileOf(coverId, size);
         final tmp = File('${f.path}.part');
         await tmp.writeAsBytes(r.bodyBytes, flush: true);
@@ -69,10 +80,12 @@ class CoverStore {
     int ok = 0;
     final ids = <String>{};
     for (final s in songs) {
+      if (!client.online) break;
       final cid = s.coverId;
       if (cid != null && ids.add(cid)) {
-        final f = await fetch(client, cid, 120);
-        if (f != null) ok++;
+        final thumbnail = await fetch(client, cid, 120);
+        if (thumbnail != null) ok++;
+        await fetch(client, cid, 500);
       }
     }
     return ok;
@@ -81,7 +94,10 @@ class CoverStore {
   /// UI 专用 Provider：本地有就 FileImage（离线可用），否则 NetworkImage
   ///（CachedNetworkImage 会写自己的缓存，但不保证存活；预取会补本地）。
   static Future<ImageProvider?> providerOf(
-      Subsonic client, String coverId, int size) async {
+    Subsonic client,
+    String coverId,
+    int size,
+  ) async {
     final f = await fileOf(coverId, size);
     if (f != null) return FileImage(f);
     // 本地没有：异步拉一张落盘（不阻塞本次返回，下次就有）
@@ -105,5 +121,42 @@ class CoverStore {
         } catch (_) {}
       }
     }
+  }
+}
+
+class PlayerCover extends StatelessWidget {
+  final Uri uri;
+  final Widget placeholder;
+  final BoxFit fit;
+  final double? width;
+  final double? height;
+
+  const PlayerCover({
+    super.key,
+    required this.uri,
+    required this.placeholder,
+    required this.fit,
+    this.width,
+    this.height,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (uri.scheme == 'file') {
+      return Image.file(
+        File.fromUri(uri),
+        width: width,
+        height: height,
+        fit: fit,
+        errorBuilder: (_, _, _) => placeholder,
+      );
+    }
+    return CachedNetworkImage(
+      imageUrl: uri.toString(),
+      width: width,
+      height: height,
+      fit: fit,
+      errorWidget: (_, _, _) => placeholder,
+    );
   }
 }
