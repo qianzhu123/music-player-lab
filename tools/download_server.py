@@ -1028,9 +1028,13 @@ def _download_via(provider: str, pick: dict, key: str):
                 _jobs[key]["total"] = total
                 _job_touch[key] = time.time()
 
-    order = ("gdstudio", "jay", "kuwo", "eapi", "migu", "netease")
-    if provider != "qq":
+    order = ("gdstudio", "kuwo", "eapi", "migu", "netease")
+    jay_matches = [track for track in provider_jay.catalog_tracks(pick["title"])
+                   if _same_track(pick, track)]
+    if provider not in ("qq", "jay"):
         order = (provider, *(source for source in order if source != provider))
+    if provider == "jay" or jay_matches:
+        order = ("jay", *order)
     query = f"{pick['title']} {pick['artist']}".strip()
     search_title = _BRACKETED_TEXT.sub(
         lambda match: match[0] if _VERSION_QUALIFIER.search(match[0]) else "",
@@ -1045,10 +1049,10 @@ def _download_via(provider: str, pick: dict, key: str):
             if source == provider:
                 candidate = pick
             else:
-                search = (provider_jay.jay_search if source == "jay"
-                          else ingest.PROVIDERS[source]["search"])
-                hits = search(search_query, 20)
-                matches = [track for track in hits if _same_track(pick, track)]
+                matches = jay_matches if source == "jay" else [
+                    track for track in ingest.PROVIDERS[source]["search"](search_query, 20)
+                    if _same_track(pick, track)
+                ]
                 if not matches:
                     continue
                 candidate = max(matches, key=lambda track: _quality_score(query, track))
@@ -1065,6 +1069,9 @@ def _download_via(provider: str, pick: dict, key: str):
                 return dest
         except Exception as error:
             print(f"[job {key}] {source} failed: {error}")
+        if source == "jay":
+            with _lock:
+                _jobs[key]["error"] = "\u5468\u6770\u4f26\u97f3\u6e90\u5e93\u6682\u65f6\u65e0\u6cd5\u83b7\u53d6\u8fd9\u9996\u6b4c\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"
     return None
 
 
@@ -1081,7 +1088,9 @@ def _run_download(provider: str, pick: dict, key: str):
         with _lock:
             job = _jobs[key]
             job["state"] = "done" if dest else "failed"
-            if dest is None:
+            if dest:
+                job.pop("error", None)
+            elif not job.get("error"):
                 job["error"] = "未找到与所选歌曲匹配的可下载音源"
             job.pop("dl", None)
             job.pop("total", None)
@@ -1695,12 +1704,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if provider == "qq" and all(requested.values()):
                 pick = {"provider": provider, "id": song_id, **requested}
+            elif provider == "jay":
+                pick = provider_jay.catalog_track(song_id)
             else:
                 if provider == "qq":
                     from provider_qq import qq_search
                     search = qq_search
-                elif provider == "jay":
-                    search = provider_jay.jay_search
                 else:
                     search = ingest.PROVIDERS[provider]["search"]
                 query = " ".join(filter(None, requested.values()))
