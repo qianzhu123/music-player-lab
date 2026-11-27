@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.69",
-  "versionCode": 91,
-  "apk": "mini-player-2.9.69+91.apk",
-  "notes": "Show cached library songs immediately, refresh the server list in the background, and avoid reloading the library on exit."
+  "versionName": "2.9.70",
+  "versionCode": 92,
+  "apk": "mini-player-2.9.70+92.apk",
+  "notes": "Switch pages immediately when a custom wallpaper is active so the home screen and local library do not overlap."
 }
