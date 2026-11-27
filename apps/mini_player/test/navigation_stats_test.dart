@@ -7,9 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:mini_player/audio_handler.dart';
+import 'package:mini_player/background_store.dart';
 import 'package:mini_player/home_page.dart';
+import 'package:mini_player/main.dart' show MiniPlayerApp;
 import 'package:mini_player/mine_page.dart';
 import 'package:mini_player/play_stats.dart';
+import 'package:mini_player/player_bar.dart' show setHandlerRef;
 import 'package:mini_player/search_download.dart';
 import 'package:mini_player/subsonic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -55,6 +58,47 @@ Future<void> _checkOfflineSearch(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('wallpaper routes switch without showing both pages', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'server': 'http://localhost:4533',
+      'songs_cache_json': '[{"id":"cached","title":"Cached song"}]',
+    });
+    final dir = Directory('.dart_tool').createTempSync('wallpaper-test-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    messenger.setMockMethodCallHandler(channel, (_) async => dir.absolute.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    addTearDown(() => BackgroundStore.active.value = null);
+    final handler = AudioHandler(AudioPlayer());
+    setHandlerRef(handler);
+    await tester.pumpWidget(MiniPlayerApp(handler: handler));
+    await tester.runAsync(() async {
+      await Directory('${dir.path}/backgrounds').create(recursive: true);
+    });
+    await tester.pumpAndSettle();
+    BackgroundStore.active.value = 'wallpaper.jpg';
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('本地曲库'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(LibraryPage), findsOneWidget);
+    expect(find.byType(HomePage), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Cached');
+    await tester.pump();
+    expect(find.text('Cached song'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(LibraryPage), findsNothing);
+  });
 
   testWidgets(
     'local library shows cached songs while server refresh is pending',

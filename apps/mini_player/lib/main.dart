@@ -157,8 +157,7 @@ class ThemeChanger extends InheritedWidget {
       oldWidget.mode != mode;
 }
 
-/// 淡入式页面转场（v2.9.31）：新页面渐显，旧页面保持静止渐隐。
-/// 不做水平位移（透明页滑动会互相透出=「折叠」），也不垫底色（会盖背景）。
+/// Fade and lift the incoming page when the app uses its base theme.
 class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
   const _FadePageTransitionsBuilder();
 
@@ -185,13 +184,25 @@ class _FadePageTransitionsBuilder extends PageTransitionsBuilder {
   }
 }
 
-/// 基础主题（v2.9.31）：
-/// ① 页面转场用淡入渐隐（FadeUpwards 思路的自定义渐变）：Material 3 默认
-/// 缩放转场动画期间垫不透明底色盖背景（v2.9.29 的问题）；v2.9.29 换的
-/// iOS 滑动转场虽不垫色，但两个透明页面同时平移时内容互相透出，
-/// 看起来像「折叠叠层」（v2.9.31 用户截图）——淡入转场页面不发生位移，
-/// 旧页面渐隐新页面渐显，两个问题都不沾。
-/// ② 对话框/底部弹层统一圆角+悬浮阴影，脱离系统默认灰盒样式。
+class _WallpaperPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _WallpaperPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => Duration.zero;
+
+  @override
+  Duration get reverseTransitionDuration => Duration.zero;
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => child;
+}
+
 ThemeData _baseTheme(Brightness brightness) {
   final colorScheme = ColorScheme.fromSeed(
     seedColor: const Color(0xFF6750FF),
@@ -202,7 +213,6 @@ ThemeData _baseTheme(Brightness brightness) {
     useMaterial3: true,
     pageTransitionsTheme: PageTransitionsTheme(
       builders: {
-        // 淡入转场：页面不位移（无滑动叠层）、不垫底色（背景不闪）
         TargetPlatform.android: _FadePageTransitionsBuilder(),
         TargetPlatform.iOS: _FadePageTransitionsBuilder(),
       },
@@ -262,6 +272,13 @@ class _AppBackground extends StatelessWidget {
 /// 卡片保留 85% surface 底色（列表文字仍可读，透出背景轮廓）。
 ThemeData _transparentTheme(ThemeData base) {
   return base.copyWith(
+    // Transparent routes share the wallpaper and must switch in one frame.
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: {
+        for (final platform in TargetPlatform.values)
+          platform: const _WallpaperPageTransitionsBuilder(),
+      },
+    ),
     scaffoldBackgroundColor: Colors.transparent,
     appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent),
     navigationBarTheme: base.navigationBarTheme.copyWith(
