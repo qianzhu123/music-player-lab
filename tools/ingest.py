@@ -35,6 +35,29 @@ def http_json(url: str, headers: dict) -> dict | list:
     return json.loads(urllib.request.urlopen(req, timeout=20).read())
 
 
+def _looks_like_audio(body: bytes) -> bool:
+    """常见音频容器魔数：MP3(ID3/帧同步)、MP4/M4A、FLAC、Ogg、WAV/AIFF。
+    命中任一即认可以；否则视为错误页拒绝落盘。"""
+    if len(body) < 16:
+        return False
+    head = body[:16]
+    if head[:3] == b"ID3":
+        return True
+    if head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:  # MPEG frame sync
+        return True
+    if head[4:8] in (b"ftyp",):  # MP4/M4A (isom/mp42/M4A ...)
+        return True
+    if head[:4] == b"fLaC":
+        return True
+    if head[:4] == b"OggS":
+        return True
+    if head[:4] == b"RIFF":  # WAV (also AIFF via FORM, rare)
+        return True
+    if head[:4] == b"FORM":
+        return True
+    return False
+
+
 def http_download(url: str, dest: Path, on_progress=None) -> int:
     """下载到 dest。on_progress(done_bytes, total_bytes|None) 分块回调（下载
     进度透出到 /status 用）；重试第二遍时从 0 重新计。"""
@@ -61,7 +84,15 @@ def http_download(url: str, dest: Path, on_progress=None) -> int:
             size = done
             if size < 100_000:  # <100KB 多半是错误页而非歌曲
                 raise ValueError(f"suspiciously small ({size}B)")
-            dest.write_bytes(b"".join(chunks))
+            body = b"".join(chunks)
+            # v2.9.65：音频容器嗅探——CDN 挂了/风控页常回 200 + HTML/XML
+            # 错误页（体量可达 MB 级，绕过上面的下限），落盘成 .mp3 后
+            # Navidrome 扫不出、App 播不了还报「本地文件读取失败」
+            # （王艳薇 11-24 实锤：931KB 假 ID3 + 53% 垃圾字节）。
+            if not _looks_like_audio(body):
+                raise ValueError(
+                    f"not audio content (head={body[:16]!r})")
+            dest.write_bytes(body)
             return size
         except Exception as e:
             last_err = e
@@ -229,12 +260,22 @@ PROVIDERS["netease"] = {
 
 
 def _gd_meta(pick: dict) -> dict:
-    """聚合源下载元数据：标题/歌手/专辑来自搜索结果，歌词走聚合 API。"""
+    """聚合源下载元数据：标题/歌手/专辑来自搜索结果，歌词走聚合 API。
+    v2.9.65：补封面——gd 搜索行只有 pic_id（无 URL），下载路径此前
+    从不带 cover 字段 → tagger 跳过 APIC → Navidrome 无内嵌画 →
+    App 灰唱片（用户点单「搜索有封面下载后没有」）。这里把 pic_id
+    解析成网易云 CDN URL 交给 write_tags 下载嵌入；失败留空走兜底。"""
     meta = {
         "title": pick.get("title") or "",
         "artist": pick.get("artist") or "",
         "album": pick.get("album") or "",
     }
+    pic_id = pick.get("pic_id")
+    if pic_id:
+        from provider_gd import _gd_pic
+        url = _gd_pic(pic_id)
+        if url:
+            meta["cover"] = url
     lrc = gd_lyric(pick["id"])
     if lrc:
         meta["_lrc_text"] = lrc

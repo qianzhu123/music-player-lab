@@ -309,6 +309,54 @@ class AudioHandler extends BaseAudioHandler with SeekHandler {
       _armCountListener(song); // 听满 80% 才计次 + 提交服务器播放记录
       _startListenTimer();
     } catch (e) {
+      // v2.9.65：本地文件 play() 阶段失败（setFilePath 只解析头，半截/
+      // 污染文件能过这关、play 时才炸）——隔离坏文件并兜底一次：
+      // 在线走 LockCaching 重拉，离线查已落盘缓存。此前直接报
+      // 「本地文件读取失败」且坏文件永久留在离线库（每次点都炸）。
+      if (playedFromLocal) {
+        final localCopy = localPath;
+        debugPrint('playAt: local file failed at play(), quarantine: $e');
+        try {
+          final bad = File(localCopy!);
+          final quarantine = '${bad.path}.bad';
+          try {
+            bad.rename(quarantine);
+          } catch (_) {
+            try {
+              bad.deleteSync();
+            } catch (_) {}
+          }
+        } catch (_) {}
+        try {
+          _refreshStreamUrl(song);
+          if (!_offline()) {
+            final src2 = LockCachingAudioSource(Uri.parse(song.streamUrl));
+            await player.setAudioSource(src2);
+            await player.play();
+            _sourceLoaded = true;
+            _cloudSkipStreak = 0;
+            unawaited(_persistToOffline(song)); // 好文件转存回离线库
+            _armCountListener(song);
+            _startListenTimer();
+            return;
+          } else {
+            final file =
+                await LockCachingAudioSource(Uri.parse(song.streamUrl))
+                    .cacheFile;
+            if (await file.exists()) {
+              await player.setFilePath(file.path);
+              await player.play();
+              _sourceLoaded = true;
+              _cloudSkipStreak = 0;
+              _armCountListener(song);
+              _startListenTimer();
+              return;
+            }
+          }
+        } catch (_) {
+          // 兜底也失败：落入常规报错（按真实来源归因，不再说「本地文件」）
+        }
+      }
       // 云歌单未入库曲（占位/VIP 解不出）：跳下一首让队列继续走
       // （连续跳满 30 停，防全 VIP 歌单无限打转）；
       // 本地曲库失败不跳片：停在当前曲，弹提示让用户自己决定。
