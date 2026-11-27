@@ -10,6 +10,7 @@ import 'home_page.dart' show SongTile;
 import 'offline_store.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
+import 'search_download.dart' show selectedDownloadPath;
 import 'subsonic.dart' show Song, Subsonic, serverBase;
 import 'toast.dart';
 
@@ -544,12 +545,15 @@ class _CloudTracksPageState extends State<CloudTracksPage> {
     setState(() => adding.add(sid));
     try {
       final base = serverBase(widget.client.server);
-      final r = await http.post(Uri.parse('$base/download'),
+      final platform = widget.platform;
+      final r = await http.post(Uri.parse('$base${selectedDownloadPath(platform)}'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'provider': widget.platform,
+            'provider': platform,
             'id': t['id'],
             'kw': '${t['title']} ${t['artist']}',
+            'title': t['title'],
+            'artist': t['artist'],
           })).timeout(const Duration(seconds: 15));
       if (!mounted) return;
       if (r.statusCode == 200) {

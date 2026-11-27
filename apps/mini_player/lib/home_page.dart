@@ -15,6 +15,7 @@ import 'confirm_dialog.dart';
 import 'list_store.dart';
 import 'main.dart' show ThemeChanger;
 import 'pinned_store.dart';
+import 'playlist_page.dart' show LocalMusicRoute;
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'progress_hub.dart' show ProgressHub, fmtDlBytes;
@@ -196,7 +197,7 @@ class _HomePageState extends State<HomePage> {
             title: '本地曲库',
             subtitle: widget.connected ? '$localCount 首已入库' : '离线也可播放',
             onTap: () async {
-              await Navigator.of(context).push(MaterialPageRoute(
+              await Navigator.of(context).push(LocalMusicRoute(
                   builder: (_) => LibraryPage(
                       client: widget.client,
                       handler: widget.handler,
