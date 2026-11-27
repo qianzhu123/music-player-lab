@@ -366,6 +366,17 @@ def _norm(s: str) -> str:
     return re.sub(r"[\s'’·・、。，,.\-—~！!？?：:*＊&＆]+", "", s)
 
 
+def catalog_track(song_id: str) -> dict | None:
+    """Resolve a Jay search result by its stable catalog ID."""
+    return next((row for rows in _load_index().values() for row in rows
+                 if row["id"] == song_id), None)
+
+
+def catalog_tracks(title: str) -> list[dict]:
+    """Look up a title without fetching artwork or consulting remote search."""
+    return _load_index().get(_norm(title), [])
+
+
 def jay_search(keyword: str, limit: int = 10) -> list[dict]:
     """Search catalog by keyword: token containment against titles.
 
