@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.68",
-  "versionCode": 90,
-  "apk": "mini-player-2.9.68+90.apk",
-  "notes": "Show a centered offline search notice, speed up recent playback and search navigation, and reset inflated play counts."
+  "versionName": "2.9.69",
+  "versionCode": 91,
+  "apk": "mini-player-2.9.69+91.apk",
+  "notes": "Show cached library songs immediately, refresh the server list in the background, and avoid reloading the library on exit."
 }
