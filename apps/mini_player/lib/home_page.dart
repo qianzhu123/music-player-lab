@@ -48,6 +48,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int localCount = 0;
+  bool _openingSearch = false;
   /// 主题切换后的重绘信号（ThemeChanger 是 InheritedWidget，AppBar 在
   /// MaterialApp 之下 context 能依赖到，但保险起见切换时强刷一次）
   final ValueNotifier<bool> _themeTick = ValueNotifier(false);
@@ -70,6 +71,32 @@ class _HomePageState extends State<HomePage> {
       // v2.9.39 起没有隐藏名单：服务端列表即全量（删除=真移出曲库）
       if (mounted) setState(() => localCount = s.length);
     } catch (_) {}
+  }
+
+  Future<void> _openSearch() async {
+    if (_openingSearch) return;
+    _openingSearch = true;
+    try {
+      final ready = await canSearchOnline(widget.client);
+      if (!mounted) return;
+      if (!ready) {
+        await showSearchUnavailable(context);
+        return;
+      }
+      var libraryChanged = false;
+      final route = MaterialPageRoute<void>(
+        builder: (_) => SearchDownloadPage(
+          client: widget.client,
+          handler: widget.handler,
+          onLibraryChanged: () => libraryChanged = true,
+        ),
+      );
+      await Navigator.of(context).push(route);
+      await route.completed;
+      if (mounted && libraryChanged) await _count();
+    } finally {
+      _openingSearch = false;
+    }
   }
 
   @override
@@ -151,13 +178,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(
             icon: const Icon(Icons.cloud_download_outlined),
             tooltip: '搜索下载新歌',
-            onPressed: () async {
-              // await + 回来刷计数：下载的新歌立刻反映在「已入库 N 首」
-              await Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => SearchDownloadPage(
-                      client: widget.client, handler: widget.handler)));
-              if (mounted) _count();
-            },
+            onPressed: _openSearch,
           ),
         ],
       ),
@@ -905,6 +926,7 @@ class _TileCover extends StatefulWidget {
 
 class _TileCoverState extends State<_TileCover> {
   File? _local;
+  bool _checkingLocal = false;
 
   @override
   void initState() {
@@ -924,18 +946,28 @@ class _TileCoverState extends State<_TileCover> {
 
   Future<void> _load() async {
     final cid = widget.coverId;
+    _checkingLocal = cid != null;
     if (cid == null) return;
     final f = await CoverStore.fileOf(cid, 120);
-    if (mounted && f != null && f.path != (_local?.path ?? '')) {
-      setState(() => _local = f);
-    }
+    if (!mounted || cid != widget.coverId) return;
+    setState(() {
+      _local = f;
+      _checkingLocal = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     Widget img;
+    final pixels = (48 * MediaQuery.devicePixelRatioOf(context)).ceil();
+    const placeholder = SizedBox.square(
+      dimension: 48, child: Icon(Icons.music_note, size: 36),
+    );
     if (_local != null) {
-      img = Image.file(_local!, width: 48, height: 48, fit: BoxFit.cover);
+      img = Image.file(
+        _local!, width: 48, height: 48, fit: BoxFit.cover,
+        cacheWidth: pixels, errorBuilder: (_, _, _) => placeholder,
+      );
     } else if (widget.overrideUrl != null) {
       img = CachedNetworkImage(
         imageUrl: widget.overrideUrl!,
@@ -944,16 +976,17 @@ class _TileCoverState extends State<_TileCover> {
         fit: BoxFit.cover,
         errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
       );
-    } else if (widget.coverId != null) {
+    } else if (widget.coverId != null && !_checkingLocal && widget.client.online) {
       img = CachedNetworkImage(
         imageUrl: widget.client.coverUrl(widget.coverId!, size: 120),
+        memCacheWidth: pixels,
         width: 48,
         height: 48,
         fit: BoxFit.cover,
         errorWidget: (_, __, ___) => const Icon(Icons.music_note, size: 36),
       );
     } else {
-      img = const Icon(Icons.music_note, size: 36);
+      img = placeholder;
     }
     return ClipRRect(borderRadius: BorderRadius.circular(6), child: img);
   }

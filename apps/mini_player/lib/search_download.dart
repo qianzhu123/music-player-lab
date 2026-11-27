@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart';
+import 'dialog_theme.dart';
 import 'player_bar.dart' show PlayerBarHolder;
 import 'player_bottom_bar.dart';
 import 'subsonic.dart';
@@ -17,11 +20,61 @@ import 'toast.dart';
 class SearchDownloadPage extends StatefulWidget {
   final Subsonic client;
   final AudioHandler handler;
-  const SearchDownloadPage({super.key, required this.client, required this.handler});
+  final VoidCallback? onLibraryChanged;
+  const SearchDownloadPage({
+    super.key,
+    required this.client,
+    required this.handler,
+    this.onLibraryChanged,
+  });
 
   @override
   State<SearchDownloadPage> createState() => _SearchDownloadPageState();
 }
+
+Future<bool> canSearchOnline(Subsonic client) async {
+  if (!client.online) return false;
+  try {
+    final hasNetwork = await const MethodChannel('mini_player/network')
+        .invokeMethod<bool>('hasActiveNetwork');
+    if (hasNetwork == false) return false;
+  } on MissingPluginException {
+    // Other platforms can still check the LAN service directly.
+  } on PlatformException {
+    // Fall back to the LAN service check if the platform status is unavailable.
+  }
+  final httpClient = http.Client();
+  try {
+    final response = await httpClient
+        .get(Uri.parse('${serverBase(client.server)}/health'))
+        .timeout(const Duration(seconds: 2));
+    return client.online && response.statusCode == 200;
+  } catch (_) {
+    return false;
+  } finally {
+    httpClient.close();
+  }
+}
+
+Future<void> showSearchUnavailable(BuildContext context) =>
+    _showSearchNotice(context, '无法搜索', '请先连接电脑上的下载服务，然后重试。');
+
+Future<void> _showSearchNotice(
+  BuildContext context, String title, String content,
+) => showDialog<void>(
+  context: context,
+  builder: (dialogContext) => AppDialogShell(
+    icon: Icons.cloud_off_outlined,
+    title: title,
+    content: Text(content),
+    actions: [
+      FilledButton(
+        onPressed: () => Navigator.of(dialogContext).pop(),
+        child: const Text('确定'),
+      ),
+    ],
+  ),
+);
 
 class _SearchResult {
   final String provider, id, title, artist, album;
@@ -60,6 +113,7 @@ class _ResultCover extends StatelessWidget {
               // v2.9.60：封面统一走 PC 代理 /pic，手机直连 CDN 常失败
               imageUrl: url.startsWith('http') ? _picProxy(url) : url,
               width: 48, height: 48, fit: BoxFit.cover,
+              memCacheWidth: (48 * MediaQuery.devicePixelRatioOf(context)).ceil(),
               errorWidget: (_, __, ___) => Container(
                 width: 48, height: 48,
                 color: Colors.grey.shade800,
@@ -78,7 +132,12 @@ class _ResultCover extends StatelessWidget {
 class _SearchDownloadPageState extends State<SearchDownloadPage> {
   final kw = TextEditingController();
   List<_SearchResult>? results;
-  String? err;
+  final _requests = http.Client();
+  bool _checkingSearch = false;
+
+  bool get _routeActive => mounted && (ModalRoute.of(context)?.isActive ?? true);
+  bool _polling = false;
+  Timer? _installedRefresh;
   bool searching = false;
   // 下载状态：jobKey -> state (downloading/done/failed)
   Map<String, String> jobs = {};
@@ -118,11 +177,16 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   @override
   void initState() {
     super.initState();
-    _loadBooks();
+    unawaited(_startPolling());
     _loadHistory();
-    _pollStatus();
-    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _pollStatus());
     kw.addListener(_onKwChanged);
+  }
+
+  Future<void> _startPolling() async {
+    await _loadBooks();
+    if (!mounted || !widget.client.online) return;
+    unawaited(_pollStatus());
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _pollStatus());
   }
 
   Future<void> _loadBooks() async {
@@ -201,13 +265,13 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     // v2.9.45：搜索刚执行过 → 屏蔽联想直到用户再次编辑文本。
     // 注意 addListener 在程序化 set（onPick 把 kw.text=...）时也会触发，
     // 那条路紧接着就 _search()，同样需要闸门，行为一致。
-    if (_suppressSuggest) return;
+    if (_suppressSuggest || !widget.client.online) return;
     _suggestDebounce = Timer(const Duration(milliseconds: 350), () => _fetchSuggestions(q));
   }
 
   Future<void> _fetchSuggestions(String q) async {
     try {
-      final r = await http
+      final r = await _requests
           .get(Uri.parse('$_base/suggestions?kw=${Uri.encodeQueryComponent(q)}'))
           .timeout(const Duration(seconds: 5));
       final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
@@ -215,7 +279,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           .map((e) => {'text': '${e['text']}', 'type': '${e['type']}'})
           .toList();
       // 竞态防护：只接受当前关键词的结果
-      if (mounted && kw.text.trim() == q) setState(() => _suggestions = list);
+      if (mounted && !_suppressSuggest && kw.text.trim() == q) setState(() => _suggestions = list);
     } catch (_) {}
   }
 
@@ -233,17 +297,24 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   void dispose() {
     _poll?.cancel();
     _suggestDebounce?.cancel();
+    _installedRefresh?.cancel();
+    _requests.close();
+    kw.dispose();
     _kwFocus.dispose();
     super.dispose();
   }
 
   Future<void> _pollStatus() async {
+    if (_polling || !widget.client.online || ModalRoute.of(context)?.isCurrent == false) return;
+    _polling = true;
     try {
-      final r = await http.get(Uri.parse('$_base/status')).timeout(const Duration(seconds: 4));
+      final r = await _requests.get(Uri.parse('$_base/status')).timeout(const Duration(seconds: 4));
+      if (!_routeActive || r.statusCode != 200) return;
       final j = json.decode(r.body) as Map<String, dynamic>;
       final list = (j['jobs'] as List? ?? []);
       final map = <String, String>{};
       final prog = <String, (int, int?)>{};
+      var booksChanged = false;
       for (final item in list) {
         // 服务端现在直接回传 job key（provider:id），精确匹配
         final k = '${item['key']}';
@@ -260,9 +331,12 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           // app 后 _toastNames 清空，但服务端 job 的 90s 终态窗口还在，
           // 每次进页都弹一遍「已下载入库」（用户实锤无限循环）。
           final firstDone = !_doneBook.containsKey(k);
-          if (firstDone) _doneBook[k] = DateTime.now().millisecondsSinceEpoch;
-          _pendingBook.remove(k);
-          _saveBooks();
+          if (firstDone) {
+            _doneBook[k] = DateTime.now().millisecondsSinceEpoch;
+            widget.onLibraryChanged?.call();
+            booksChanged = true;
+          }
+          if (_pendingBook.remove(k) != null) booksChanged = true;
           if (mounted && firstDone && !_toastNames.contains(name)) {
             _toastNames.add(name);
             showAppToast(context, '「$name」已下载入库，回首页/曲库可见');
@@ -274,7 +348,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           // 延迟 6s：给 ingest 落盘 + Navidrome startScan 留时间。
           if (mounted && _lastQuery.isNotEmpty && !_installRefreshing) {
             _installRefreshing = true;
-            Future.delayed(const Duration(seconds: 6), () async {
+            _installedRefresh = Timer(const Duration(seconds: 6), () async {
               try {
                 await _refreshInstalledFlags(_lastQuery);
               } finally {
@@ -287,8 +361,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         // 下载按钮，用户完全不知道下载过/失败了什么。同时清掉本地 pending。
         if (map[k] == 'failed' && !_failedToasted.contains(k)) {
           _failedToasted.add(k);
-          _pendingBook.remove(k);
-          _saveBooks();
+          if (_pendingBook.remove(k) != null) booksChanged = true;
           final name = '${item['name']}';
           if (mounted) {
             showAppToast(context, '「$name」下载失败：五个音源都没有可用的完整版'
@@ -297,7 +370,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           }
         }
       }
-      progress = prog;
+      if (booksChanged) unawaited(_saveBooks());
       // done 超过 90 秒的状态清除（与服务端 GC 同步）：重新搜索可再下载
       _doneAt.removeWhere((k, t) =>
           DateTime.now().difference(t) > const Duration(seconds: 90));
@@ -305,15 +378,31 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           (v == 'done' || v == 'failed') &&
           DateTime.now().difference(_doneAt[k] ?? DateTime.now()) >
               const Duration(seconds: 90));
-      if (mounted) setState(() => jobs = map);
-    } catch (_) {}
+      if (!mapEquals(jobs, map) || !mapEquals(progress, prog)) {
+        setState(() {
+          jobs = map;
+          progress = prog;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _polling = false;
+    }
   }
 
   Future<void> _search() async {
     final q = kw.text.trim();
-    if (q.isEmpty) return;
+    if (q.isEmpty || searching || _checkingSearch) return;
+    _checkingSearch = true;
+    final ready = await canSearchOnline(widget.client);
+    _checkingSearch = false;
+    if (!mounted || !_routeActive || kw.text.trim() != q) return;
+    if (!ready) {
+      _kwFocus.unfocus();
+      await showSearchUnavailable(context);
+      return;
+    }
     _lastQuery = q;
-    _recordHistory(q);
     // v2.9.45：搜索三连——收键盘、取消聚焦、闸门屏蔽联想。
     // 只清 _suggestions 不够：输入框仍聚焦，防抖一过联想又回来挡结果。
     _suppressSuggest = true;
@@ -324,14 +413,15 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
     if (mounted) {
       setState(() {
         searching = true;
-        err = null;
         results = null;
       });
     }
     try {
-      final r = await http
+      final r = await _requests
           .get(Uri.parse('$_base/search?kw=${Uri.encodeQueryComponent(q)}'))
           .timeout(const Duration(seconds: 20));
+      if (!_routeActive) return;
+      if (r.statusCode != 200) throw StateError('Search service returned HTTP ${r.statusCode}');
       final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       final out = <_SearchResult>[];
       for (final item in (j['results'] as List? ?? [])) {
@@ -349,13 +439,14 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           installed: (item['installed'] ?? false) as bool,
         ));
       }
-      if (mounted) setState(() => results = out);
-    } catch (e) {
-      if (mounted) {
-        setState(() => err = '搜索失败：$e（检查电脑 45332 下载服务是否在跑）');
+      _recordHistory(q);
+      setState(() => results = out);
+    } catch (_) {
+      if (mounted && _routeActive) {
+        unawaited(_showSearchNotice(context, '搜索失败', '暂时无法获取搜索结果，请稍后重试。'));
       }
     } finally {
-      if (mounted) setState(() => searching = false);
+      if (_routeActive) setState(() => searching = false);
     }
     // v2.9.57：保持服务端的正版优先排序（score 字段），App 不再按 hot 重排
     // ——hot 跨源语义不可比（migu 播放数百万级 vs netease 0-100 榜单热度），
@@ -365,9 +456,9 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
   /// v2.9.58：静默刷新结果行的 installed 标记（下载完成后调用）。
   /// 不重建列表：按 provider:id 匹配只更新 installed 位，保滚动位置与顺序。
   Future<void> _refreshInstalledFlags(String q) async {
-    if (!mounted || results == null || results!.isEmpty) return;
+    if (!_routeActive || !widget.client.online || results == null || results!.isEmpty) return;
     try {
-      final r = await http
+      final r = await _requests
           .get(Uri.parse('$_base/search?kw=${Uri.encodeQueryComponent(q)}'))
           .timeout(const Duration(seconds: 20));
       final j = json.decode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
@@ -376,18 +467,18 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
           '${item['provider']}:${item['id']}':
               (item['installed'] ?? false) as bool,
       };
-      if (!mounted || results == null) return;
-      var changed = false;
-      setState(() {
-        for (final r in results!) {
-          final flag = fresh['${r.provider}:${r.id}'];
-          if (flag != null && flag != r.installed) {
-            r.installed = flag;
-            changed = true;
+      if (!_routeActive || _lastQuery != q || results == null) return;
+      final changed = results!.where((r) {
+        final flag = fresh['${r.provider}:${r.id}'];
+        return flag != null && flag != r.installed;
+      }).toList();
+      if (changed.isNotEmpty) {
+        setState(() {
+          for (final r in changed) {
+            r.installed = fresh['${r.provider}:${r.id}']!;
           }
-        }
-      });
-      if (changed) _saveBooks(); // 无操作占位：保持与 done 记账同周期
+        });
+      }
     } catch (_) {
       // 静默失败：下次搜索自然校正
     }
@@ -423,7 +514,7 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
         }),
       ).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
-        setState(() => jobs[jobKey] = 'failed');
+        if (mounted) setState(() => jobs[jobKey] = 'failed');
         _pendingBook.remove(jobKey);
         _saveBooks();
         if (mounted) {
@@ -504,11 +595,6 @@ class _SearchDownloadPageState extends State<SearchDownloadPage> {
               ],
             ),
           ),
-          if (err != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(err!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ),
           // 联想/历史浮层（v2.9.34）：有联想显示联想；无联想且输入框聚焦时
           // 显示历史（浏览器式：最多 5 行可见可滑，单条右侧删除）
           if (kw.text.trim().isNotEmpty && _suggestions.isNotEmpty)

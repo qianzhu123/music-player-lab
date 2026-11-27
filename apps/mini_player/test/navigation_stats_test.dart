@@ -1,0 +1,162 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:mini_player/audio_handler.dart';
+import 'package:mini_player/home_page.dart';
+import 'package:mini_player/mine_page.dart';
+import 'package:mini_player/play_stats.dart';
+import 'package:mini_player/search_download.dart';
+import 'package:mini_player/subsonic.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
+class _TestLibrary extends Subsonic {
+  _TestLibrary() : super(server: 'http://localhost', user: 'u', password: 'p');
+
+  int libraryReads = 0;
+
+  @override
+  Future<List<Song>> allSongs() async {
+    libraryReads++;
+    return [];
+  }
+}
+
+Future<void> _checkOfflineSearch(
+  WidgetTester tester,
+  _TestLibrary client,
+) async {
+  final player = AudioPlayer();
+  await tester.pumpWidget(
+    MaterialApp(
+      home: HomePage(
+        client: client,
+        handler: AudioHandler(player),
+        connected: client.online,
+        connecting: false,
+        onConnect: () {},
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byTooltip('搜索下载新歌'));
+  await tester.pumpAndSettle();
+  expect(find.widgetWithText(AlertDialog, '无法搜索'), findsOneWidget);
+  expect(find.byType(SearchDownloadPage), findsNothing);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('offline search opens a dialog without navigating', (
+    tester,
+  ) async {
+    await _checkOfflineSearch(tester, _TestLibrary());
+  });
+
+  testWidgets('Android network loss overrides a stale online flag', (
+    tester,
+  ) async {
+    const channel = MethodChannel('mini_player/network');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'hasActiveNetwork');
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _checkOfflineSearch(tester, _TestLibrary()..online = true);
+  });
+
+  testWidgets('opening and closing recents reads only the cached library', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'ps_recent': '[{"id":"cached"},{"id":"deleted"}]',
+      'songs_cache_json': '[{"id":"cached","title":"Saved song"}]',
+    });
+    final library = _TestLibrary()..online = true;
+    final player = AudioPlayer();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MinePage(client: library, handler: AudioHandler(player)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('最近播放'), 250);
+    await tester.tap(find.text('最近播放'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved song'), findsOneWidget);
+    expect(find.byType(RecentPlayPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(MinePage), findsOneWidget);
+    expect(library.libraryReads, 0);
+  });
+
+  test('old counts reset once and old snapshots cannot restore them', () async {
+    SharedPreferences.setMockInitialValues({
+      'ps_plays': '{"song":120000}',
+      'ps_total_plays': 120000,
+      'ps_total_seconds': 60,
+      'ps_recent': '[{"id":"song","ts":100}]',
+    });
+    expect(await PlayStats.allPlays(), isEmpty);
+    expect(await PlayStats.totalPlays(), 0);
+    expect(await PlayStats.totalSeconds(), 60);
+    expect(await PlayStats.recent(), [
+      {'id': 'song', 'ts': 100},
+    ]);
+
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final posted = <Map<String, dynamic>>[];
+      var tagged = false;
+      server.listen((request) async {
+        if (request.method == 'GET') {
+          expect(request.uri.queryParameters['play_count_epoch'], '2.9.68');
+          request.response.write(
+            jsonEncode({
+              'merged': {
+                if (tagged) 'play_count_epoch': '2.9.68',
+                'plays': {'song': tagged ? 2 : 120000},
+              },
+            }),
+          );
+        } else {
+          final body =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          posted.add(body['snapshot'] as Map<String, dynamic>);
+        }
+        await request.response.close();
+      });
+
+      final base = 'http://127.0.0.1:${server.port}';
+      expect(await PlayStats.syncFromServer(base), 0);
+      expect(await PlayStats.totalPlays(), 0);
+      expect(posted.single['play_count_epoch'], '2.9.68');
+
+      await Future.wait([
+        PlayStats.addPlay('song'),
+        PlayStats.addPlay('another'),
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      expect(await PlayStats.totalPlays(), 2);
+      expect(await PlayStats.allPlays(), {'song': 1, 'another': 1});
+
+      tagged = true;
+      expect(await PlayStats.syncFromServer(base), 1);
+      expect(await PlayStats.totalPlays(), 3);
+      expect(await PlayStats.syncFromServer(base), 0);
+      expect(await PlayStats.totalPlays(), 3);
+    }, _LoopbackHttpOverrides());
+  });
+}

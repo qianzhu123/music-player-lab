@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.66",
-  "versionCode": 88,
-  "apk": "mini-player-2.9.66+88.apk",
-  "notes": "Fix search-download toast loop, pure-text toast pill, offline orphan repair"
+  "versionName": "2.9.68",
+  "versionCode": 90,
+  "apk": "mini-player-2.9.68+90.apk",
+  "notes": "Show a centered offline search notice, speed up recent playback and search navigation, and reset inflated play counts."
 }
