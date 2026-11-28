@@ -245,23 +245,51 @@ ThemeData _baseTheme(Brightness brightness) {
 }
 
 /// 背景层：全屏图片 + 半透明 scrim 压暗保可读。
-class _AppBackground extends StatelessWidget {
+class _AppBackground extends StatefulWidget {
   final String file;
   const _AppBackground({required this.file});
 
   @override
+  State<_AppBackground> createState() => _AppBackgroundState();
+}
+
+class _AppBackgroundState extends State<_AppBackground> {
+  late Future<File?> _file;
+
+  Future<File?> _resolveFile(String name) async {
+    final file = await BackgroundStore.fileOf(name);
+    return await file.exists() ? file : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _resolveFile(widget.file);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AppBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.file != widget.file) {
+      _file = _resolveFile(widget.file);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return FutureBuilder<File>(
-      future: BackgroundStore.fileOf(file),
+    return FutureBuilder<File?>(
+      future: _file,
       builder: (context, snap) {
         final f = snap.data;
-        if (f == null || !f.existsSync()) return const SizedBox.shrink();
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.file(f, fit: BoxFit.cover, gaplessPlayback: true),
-            ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
-          ],
+        if (f == null) return const SizedBox.shrink();
+        return RepaintBoundary(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.file(f, fit: BoxFit.cover, gaplessPlayback: true),
+              ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
+            ],
+          ),
         );
       },
     );

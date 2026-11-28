@@ -46,18 +46,19 @@ class PinnedStore {
   }
 
   /// 对歌曲列表应用置顶排序：置顶的按置顶顺序在最上，其余保序在后。
-  static Future<List<T>> apply<T>(List<T> songs, String Function(T) idOf) async {
-    final pinned = await all();
+  static List<T> applyOrder<T>(
+    List<T> songs,
+    String Function(T) idOf,
+    List<String> pinned,
+  ) {
     if (pinned.isEmpty) return songs;
-    final rank = {for (var i = 0; i < pinned.length; i++) pinned[i]: i};
-    final sorted = [...songs];
-    sorted.sort((a, b) {
-      final ra = rank[idOf(a)], rb = rank[idOf(b)];
-      if (ra == null && rb == null) return 0;
-      if (ra == null) return 1;
-      if (rb == null) return -1;
-      return ra.compareTo(rb);
-    });
-    return sorted;
+    final pinnedSongs = <String, List<T>>{
+      for (final id in pinned) id: <T>[],
+    };
+    final remaining = <T>[];
+    for (final song in songs) {
+      (pinnedSongs[idOf(song)] ?? remaining).add(song);
+    }
+    return [...pinnedSongs.values.expand((group) => group), ...remaining];
   }
 }
