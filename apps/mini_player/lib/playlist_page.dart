@@ -14,7 +14,7 @@ class LocalMusicRoute<T> extends MaterialPageRoute<T> {
   LocalMusicRoute({required super.builder});
 
   @override
-  Duration get reverseTransitionDuration => Duration.zero;
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 180);
 }
 
 /// 添加到歌单弹层：选已有歌单 / 新建歌单（QQ 音乐式）。

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -24,6 +25,7 @@ class Subsonic {
   bool online = false;
   void Function(List<Song>)? onLibraryLoaded;
   Future<List<Song>>? _libraryRequest;
+  Future<List<Song>>? _cachedSongsRequest;
   Future<void> _lyricsWrite = Future<void>.value();
 
   Subsonic({required this.server, required this.user, required this.password});
@@ -187,6 +189,7 @@ class Subsonic {
           songs.map((s) => s.id).toList(),
         );
       } catch (_) {}
+      _cachedSongsRequest = Future<List<Song>>.value(songs);
       if (online) onLibraryLoaded?.call(songs);
       return songs;
     } catch (_) {
@@ -215,7 +218,10 @@ class Subsonic {
           byId[id] = Song.fromJson(entry, server, user, password);
         }
       }
-      return [for (final id in orderedIds) if (byId.containsKey(id)) byId[id]!];
+      return [
+        for (final id in orderedIds)
+          if (byId.containsKey(id)) byId[id]!,
+      ];
     } on FormatException {
       return [];
     }
@@ -223,31 +229,36 @@ class Subsonic {
 
   /// 本地缓存的全量列表（含上次保存的服务端顺序）。
   Future<List<Song>> cachedSongs() async {
+    final cached = _cachedSongsRequest;
+    if (cached != null) return cached;
+    final request = _readCachedSongs();
+    _cachedSongsRequest = request;
+    try {
+      return await request;
+    } catch (_) {
+      if (identical(_cachedSongsRequest, request)) _cachedSongsRequest = null;
+      rethrow;
+    }
+  }
+
+  Future<List<Song>> _readCachedSongs() async {
     final sp = await SharedPreferences.getInstance();
     final raw = sp.getString('songs_cache_json');
     if (raw == null) {
       throw Exception('no songs cached yet');
     }
-    final arr = jsonDecode(raw) as List;
-    final songs = arr
-        .map(
-          (j) =>
-              Song.fromJson(j as Map<String, dynamic>, server, user, password),
-        )
-        .toList();
-    // 按缓存的顺序排（= 上次在线时的服务端顺序）
     final order = sp.getStringList('songs_cache_order') ?? const [];
-    if (order.isNotEmpty) {
-      final idx = {for (var i = 0; i < order.length; i++) order[i]: i};
-      songs.sort((a, b) {
-        final ia = idx[a.id], ib = idx[b.id];
-        if (ia == null && ib == null) return 0;
-        if (ia == null) return -1;
-        if (ib == null) return 1;
-        return ia.compareTo(ib);
-      });
+    final input = <String, dynamic>{
+      'raw': raw,
+      'order': order,
+      'server': server,
+      'user': user,
+      'password': password,
+    };
+    if (raw.length >= 256 * 1024) {
+      return compute(_decodeCachedSongs, input);
     }
-    return songs;
+    return _decodeCachedSongs(input);
   }
 
   /// 从下载服务(45332)拉服务端排序表。失败静默（排序不是关键功能）。
@@ -409,8 +420,9 @@ class Subsonic {
             .toList();
         await (_lyricsWrite = _lyricsWrite.then((_) async {
           try {
-            final m = jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
-                as Map<String, dynamic>;
+            final m =
+                jsonDecode(sp.getString('lyrics_cache_json') ?? '{}')
+                    as Map<String, dynamic>;
             m[songId] = [
               for (final line in fetched)
                 {'start': line.startMs, 'value': line.text},
@@ -468,6 +480,35 @@ class Subsonic {
       password: sp.getString('password') ?? '',
     );
   }
+}
+
+List<Song> _decodeCachedSongs(Map<String, dynamic> input) {
+  final arr = jsonDecode(input['raw'] as String) as List;
+  final server = input['server'] as String;
+  final user = input['user'] as String;
+  final password = input['password'] as String;
+  final songs = arr
+      .map(
+        (entry) => Song.fromJson(
+          entry as Map<String, dynamic>,
+          server,
+          user,
+          password,
+        ),
+      )
+      .toList();
+  final order = input['order'] as List<String>;
+  if (order.isNotEmpty) {
+    final idx = {for (var i = 0; i < order.length; i++) order[i]: i};
+    songs.sort((a, b) {
+      final ia = idx[a.id], ib = idx[b.id];
+      if (ia == null && ib == null) return 0;
+      if (ia == null) return -1;
+      if (ib == null) return 1;
+      return ia.compareTo(ib);
+    });
+  }
+  return songs;
 }
 
 Uri _streamUri(String server, String user, String password, String songId) {

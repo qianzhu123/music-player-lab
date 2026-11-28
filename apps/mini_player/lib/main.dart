@@ -188,10 +188,10 @@ class _WallpaperPageTransitionsBuilder extends PageTransitionsBuilder {
   const _WallpaperPageTransitionsBuilder();
 
   @override
-  Duration get transitionDuration => Duration.zero;
+  Duration get transitionDuration => const Duration(milliseconds: 220);
 
   @override
-  Duration get reverseTransitionDuration => Duration.zero;
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 180);
 
   @override
   Widget buildTransitions<T>(
@@ -200,7 +200,13 @@ class _WallpaperPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => child;
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+    );
+    return FadeTransition(opacity: curved, child: child);
+  }
 }
 
 ThemeData _baseTheme(Brightness brightness) {
@@ -300,7 +306,7 @@ class _AppBackgroundState extends State<_AppBackground> {
 /// 卡片保留 85% surface 底色（列表文字仍可读，透出背景轮廓）。
 ThemeData _transparentTheme(ThemeData base) {
   return base.copyWith(
-    // Transparent routes share the wallpaper and must switch in one frame.
+    // Transparent routes share the wallpaper while keeping the transition smooth.
     pageTransitionsTheme: PageTransitionsTheme(
       builders: {
         for (final platform in TargetPlatform.values)

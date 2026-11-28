@@ -1002,7 +1002,12 @@ class _TileCoverState extends State<_TileCover> {
   @override
   void initState() {
     super.initState();
-    _load();
+    // Let the route transition paint its first frame before checking disk.
+    // A library can contain hundreds of rows, and starting every file lookup
+    // during navigation makes the first frame compete with row creation.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   @override
@@ -1021,6 +1026,7 @@ class _TileCoverState extends State<_TileCover> {
     if (cid == null) return;
     final f = await CoverStore.fileOf(cid, 120);
     if (!mounted || cid != widget.coverId) return;
+    if (identical(_local, f) && !_checkingLocal) return;
     setState(() {
       _local = f;
       _checkingLocal = false;

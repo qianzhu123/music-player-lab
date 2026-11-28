@@ -65,18 +65,21 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
-      'playlists_json': '[{"id":"local","name":"Saved mix","songIds":["cached"]}]',
+      'playlists_json':
+          '[{"id":"local","name":"Saved mix","songIds":["cached"]}]',
       'songs_cache_json': '[{"id":"cached","title":"Cached song"}]',
     });
     final client = _TestLibrary()
       ..online = true
       ..pendingLibrary = Completer<List<Song>>().future;
-    await tester.pumpWidget(MaterialApp(
-      home: PlaylistListPage(
-        client: client,
-        handler: AudioHandler(AudioPlayer()),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlaylistListPage(
+          client: client,
+          handler: AudioHandler(AudioPlayer()),
+        ),
       ),
-    ));
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Saved mix'));
     await tester.pumpAndSettle();
@@ -86,12 +89,37 @@ void main() {
     await tester.pageBack();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(PlaylistDetailPage), findsOneWidget);
+    await tester.pumpAndSettle();
     expect(find.byType(PlaylistDetailPage), findsNothing);
     expect(find.text('Saved mix'), findsOneWidget);
     expect(client.libraryReads, 0);
   });
 
-  testWidgets('wallpaper routes switch without showing both pages', (
+  test('large cached library decodes off the UI isolate', () async {
+    final entries = [
+      for (var i = 0; i < 4000; i++)
+        {'id': 'song-$i', 'title': 'Cached song $i', 'artist': 'Artist'},
+    ];
+    SharedPreferences.setMockInitialValues({
+      'songs_cache_json': jsonEncode(entries),
+      'songs_cache_order': [for (var i = 3999; i >= 0; i--) 'song-$i'],
+    });
+    final client = Subsonic(
+      server: 'http://localhost:4533',
+      user: 'u',
+      password: 'p',
+    );
+
+    final songs = await client.cachedSongs();
+
+    expect(songs, hasLength(4000));
+    expect(songs.first.id, 'song-3999');
+    expect(songs.last.id, 'song-0');
+    expect(songs.first.streamUrl, contains('id=song-3999'));
+  });
+
+  testWidgets('wallpaper routes overlap only during the transition', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
@@ -118,7 +146,7 @@ void main() {
 
     await tester.tap(find.text('本地曲库'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pumpAndSettle();
     expect(find.byType(LibraryPage), findsOneWidget);
     expect(find.byType(HomePage), findsNothing);
     await tester.enterText(find.byType(TextField), 'Cached');
@@ -128,6 +156,9 @@ void main() {
     await tester.pageBack();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(LibraryPage), findsOneWidget);
+    await tester.pumpAndSettle();
     expect(find.byType(HomePage), findsOneWidget);
     expect(find.byType(LibraryPage), findsNothing);
   });
@@ -179,17 +210,18 @@ void main() {
     final client = _TestLibrary()..online = true;
     final handler = AudioHandler(AudioPlayer());
     final navigator = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(MaterialApp(
-      navigatorKey: navigator,
-      home: const Scaffold(body: Text('Home')),
-    ));
-    navigator.currentState!.push(LocalMusicRoute<void>(
-      builder: (_) => LibraryPage(
-        client: client,
-        handler: handler,
-        connected: true,
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        home: const Scaffold(body: Text('Home')),
       ),
-    ));
+    );
+    navigator.currentState!.push(
+      LocalMusicRoute<void>(
+        builder: (_) =>
+            LibraryPage(client: client, handler: handler, connected: true),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 16));
     expect(client.libraryReads, 0);
@@ -204,15 +236,21 @@ void main() {
   ) async {
     final client = _TestLibrary()..online = true;
     final handler = AudioHandler(AudioPlayer());
-    await tester.pumpWidget(MaterialApp(
-      home: MinePage(client: client, handler: handler),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MinePage(client: client, handler: handler),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('自定义音频'));
     await tester.pumpAndSettle();
     expect(find.byType(CustomAudioPage), findsOneWidget);
     expect(client.libraryReads, 0);
     await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(CustomAudioPage), findsOneWidget);
+    expect(find.byType(MinePage), findsOneWidget);
     await tester.pumpAndSettle();
     expect(find.byType(MinePage), findsOneWidget);
     expect(client.libraryReads, 0);
