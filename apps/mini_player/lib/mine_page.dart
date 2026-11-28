@@ -217,7 +217,7 @@ class _MinePageState extends State<MinePage> {
                 subtitle: const Text('上传本地音频文件入库 / 裁剪歌曲片段',
                     style: TextStyle(fontSize: 12)),
                 onTap: () async {
-                  await Navigator.of(context).push(MaterialPageRoute(
+                  await Navigator.of(context).push(LocalMusicRoute(
                       builder: (_) => CustomAudioPage(
                           client: widget.client, handler: widget.handler)));
                 },

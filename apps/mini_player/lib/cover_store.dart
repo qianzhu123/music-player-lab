@@ -17,6 +17,7 @@ import 'subsonic.dart';
 /// 本地没有才走网络（顺带落盘）。文件名 = safeName(coverId)_size.jpg。
 class CoverStore {
   static Directory? _dir;
+  static final Map<String, Future<File?>> _fileLookups = {};
 
   static Future<Directory> _ensureDir() async {
     if (_dir != null) return _dir!;
@@ -37,6 +38,15 @@ class CoverStore {
 
   /// 封面本地文件（存在即返回，不存在 null）。UI 离线兜底用。
   static Future<File?> fileOf(String coverId, int size) async {
+    final key = '$coverId|$size';
+    final cached = _fileLookups[key];
+    if (cached != null) return cached;
+    final lookup = _fileOfCached(coverId, size);
+    _fileLookups[key] = lookup;
+    return lookup;
+  }
+
+  static Future<File?> _fileOfCached(String coverId, int size) async {
     try {
       final f = await _fileOf(coverId, size);
       if (await f.exists() && await f.length() > 0) return f;
@@ -67,6 +77,8 @@ class CoverStore {
         final tmp = File('${f.path}.part');
         await tmp.writeAsBytes(r.bodyBytes, flush: true);
         await tmp.rename(f.path);
+        _fileLookups.remove('$coverId|$size');
+        if (size == 500) _fileLookups.remove('$coverId|120');
         return f;
       }
     } catch (_) {}
@@ -113,6 +125,7 @@ class CoverStore {
 
   /// 清空全部封面缓存（设置页清缓存按钮调用）。
   static Future<void> clearAll() async {
+    _fileLookups.clear();
     final d = await _ensureDir();
     await for (final f in d.list()) {
       if (f is File) {
