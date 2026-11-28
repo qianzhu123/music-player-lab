@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:mini_player/audio_handler.dart';
 import 'package:mini_player/background_store.dart';
+import 'package:mini_player/custom_audio_page.dart';
 import 'package:mini_player/home_page.dart';
 import 'package:mini_player/main.dart' show MiniPlayerApp;
 import 'package:mini_player/mine_page.dart';
@@ -168,6 +169,72 @@ void main() {
       expect(find.text('Missing from cache'), findsOneWidget);
     },
   );
+
+  testWidgets('quickly leaving the library skips its automatic refresh', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'songs_cache_json': '[{"id":"cached","title":"Cached song"}]',
+    });
+    final client = _TestLibrary()..online = true;
+    final handler = AudioHandler(AudioPlayer());
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigator,
+      home: const Scaffold(body: Text('Home')),
+    ));
+    navigator.currentState!.push(LocalMusicRoute<void>(
+      builder: (_) => LibraryPage(
+        client: client,
+        handler: handler,
+        connected: true,
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(client.libraryReads, 0);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(client.libraryReads, 0);
+  });
+
+  testWidgets('custom audio loads songs only when opening the picker', (
+    tester,
+  ) async {
+    final client = _TestLibrary()..online = true;
+    final handler = AudioHandler(AudioPlayer());
+    await tester.pumpWidget(MaterialApp(
+      home: MinePage(client: client, handler: handler),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自定义音频'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomAudioPage), findsOneWidget);
+    expect(client.libraryReads, 0);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(MinePage), findsOneWidget);
+    expect(client.libraryReads, 0);
+
+    final pending = Completer<List<Song>>();
+    client.pendingLibrary = pending.future;
+    await tester.tap(find.text('自定义音频'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('裁剪片段'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('点按选择要裁剪的歌'));
+    await tester.pump();
+    expect(client.libraryReads, 1);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    pending.complete([
+      Song.fromJson({'id': 'cached', 'title': 'Cached song'}, '', '', ''),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(MinePage), findsOneWidget);
+    expect(find.text('选择歌曲'), findsNothing);
+  });
 
   testWidgets('offline search opens a dialog without navigating', (
     tester,

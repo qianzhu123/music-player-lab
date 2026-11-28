@@ -4,6 +4,7 @@ import 'dart:io' show File;
 
 import 'package:audio_service/audio_service.dart' as asvc;
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'audio_handler.dart';
@@ -300,6 +301,8 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   List<Song>? songs;
   Future<void>? _libraryRefresh;
+  Animation<double>? _openingAnimation;
+  bool _startedOpening = false;
   int _libraryEdits = 0;
   String filter = '';
   Set<String> pinnedIds = {}; // 置顶歌曲 id（v2.9.15，徽标展示用）
@@ -330,21 +333,28 @@ class _LibraryPageState extends State<LibraryPage> {
   /// 重读置顶集合（徽标 + 排序都依赖；播放详情页置顶后回列表需刷新）。
   Future<void> _refreshPinned() async {
     final ids = await PinnedStore.all();
-    if (mounted) setState(() => pinnedIds = ids.toSet());
+    final next = ids.toSet();
+    if (mounted && !setEquals(pinnedIds, next)) {
+      setState(() => pinnedIds = next);
+    }
   }
 
   /// 从播放详情页返回后刷新：徽标 + 把置顶重新排到最上
   /// （在播放页置顶/取消后回来立即生效，不用再进出一次）。
   Future<void> _reapplyPinnedAfterPlayer() async {
-    await _refreshPinned();
+    final pinned = await PinnedStore.all();
     final s = songs;
     if (s == null || !mounted) return;
-    final sorted = await PinnedStore.apply(s, (x) => x.id);
-    if (mounted) setState(() => songs = sorted);
+    final sorted = PinnedStore.applyOrder(s, (song) => song.id, pinned);
+    setState(() {
+      songs = sorted;
+      pinnedIds = pinned.toSet();
+    });
   }
 
   @override
   void dispose() {
+    _openingAnimation?.removeStatusListener(_onOpeningStatus);
     ProgressHub.instance.removeListener(_onDlJobsChanged);
     unawaited(_mediaSubscription.cancel());
     _scroll.dispose();
@@ -361,7 +371,6 @@ class _LibraryPageState extends State<LibraryPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_openLibrary());
     // 监听正在播放的歌 + 滚动，纯数值判定可见性（不依赖渲染树，稳定无白屏）
     _mediaSubscription = widget.handler.mediaItem.listen(_onNowPlayingChanged);
     _scroll.addListener(_updateOffscreen);
@@ -370,6 +379,14 @@ class _LibraryPageState extends State<LibraryPage> {
     // 下载任务轮询（ProgressHub 每 3s 打 45332 /status）：变化即重拼占位行
     ProgressHub.instance.addListener(_onDlJobsChanged);
     _onDlJobsChanged();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_startedOpening) return;
+    _startedOpening = true;
+    unawaited(_openLibrary(ModalRoute.of(context)));
   }
 
   void _onDlJobsChanged() {
@@ -458,7 +475,7 @@ class _LibraryPageState extends State<LibraryPage> {
     });
   }
 
-  Future<void> _openLibrary() async {
+  Future<void> _openLibrary(ModalRoute<dynamic>? route) async {
     final edits = _libraryEdits;
     try {
       final cached = await widget.client.cachedSongs();
@@ -466,9 +483,38 @@ class _LibraryPageState extends State<LibraryPage> {
     } catch (_) {
       // A new installation may only have the server copy.
     }
-    if (!mounted) return;
+    if (!mounted || route?.isCurrent == false) return;
     unawaited(ListStore.clearLegacyHidden());
-    if (widget.client.online || songs == null) await _load();
+    if (songs == null) {
+      await _load();
+    } else if (widget.client.online) {
+      final animation = route?.animation;
+      if (animation != null && !animation.isCompleted) {
+        _openingAnimation = animation;
+        animation.addStatusListener(_onOpeningStatus);
+      } else {
+        _refreshAfterFrame();
+      }
+    }
+  }
+
+  void _onOpeningStatus(AnimationStatus status) {
+    if (status == AnimationStatus.forward) return;
+    _openingAnimation?.removeStatusListener(_onOpeningStatus);
+    _openingAnimation = null;
+    if (status == AnimationStatus.completed) _refreshAfterFrame();
+  }
+
+  void _refreshAfterFrame() {
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent != false &&
+          widget.client.online) {
+        unawaited(_load());
+      }
+    });
+    binding.ensureVisualUpdate();
   }
 
   Future<void> _load() {
@@ -483,7 +529,9 @@ class _LibraryPageState extends State<LibraryPage> {
       final fresh = await widget.client.allSongs();
       await _showSongs(fresh, unlessEditedSince: edits);
     } catch (_) {
-      if (!mounted || songs != null) return;
+      if (!mounted || songs != null || ModalRoute.of(context)?.isActive == false) {
+        return;
+      }
       setState(() => songs = []);
       showAppToast(context, '本地无歌曲缓存：请先点右上角连接按钮连接一次服务器');
     }
@@ -493,12 +541,14 @@ class _LibraryPageState extends State<LibraryPage> {
     List<Song> available, {
     required int unlessEditedSince,
   }) async {
-    if (!mounted) return;
-    final sorted = await PinnedStore.apply(available, (song) => song.id);
+    if (!mounted || ModalRoute.of(context)?.isActive == false) return;
     final pinned = await PinnedStore.all();
-    if (!mounted || unlessEditedSince != _libraryEdits) {
+    if (!mounted ||
+        ModalRoute.of(context)?.isActive == false ||
+        unlessEditedSince != _libraryEdits) {
       return;
     }
+    final sorted = PinnedStore.applyOrder(available, (song) => song.id, pinned);
     setState(() {
       songs = sorted;
       pinnedIds = pinned.toSet();

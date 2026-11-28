@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.71",
-  "versionCode": 93,
-  "apk": "mini-player-2.9.71+93.apk",
-  "notes": "Return immediately from local music lists, open saved playlists from cached tracks, and verify selected song identity before downloading."
+  "versionName": "2.9.72",
+  "versionCode": 94,
+  "apk": "mini-player-2.9.72+94.apk",
+  "notes": "Show the cached library before refreshing, defer trim song loading until requested, and reuse the wallpaper across page redraws."
 }

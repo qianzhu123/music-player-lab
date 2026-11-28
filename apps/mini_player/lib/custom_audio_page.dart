@@ -37,6 +37,7 @@ class _CustomAudioPageState extends State<CustomAudioPage>
 
   // ---- 裁剪状态 ----
   List<Song>? _songs; // 曲库全量（选歌用）
+  bool _loadingSongs = false;
   Song? _trimSong;
   final _startCtl = TextEditingController();
   final _endCtl = TextEditingController();
@@ -48,12 +49,6 @@ class _CustomAudioPageState extends State<CustomAudioPage>
   }
 
   @override
-  void initState() {
-    super.initState();
-    _loadSongs();
-  }
-
-  @override
   void dispose() {
     _tab.dispose();
     _title.dispose();
@@ -61,15 +56,6 @@ class _CustomAudioPageState extends State<CustomAudioPage>
     _startCtl.dispose();
     _endCtl.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadSongs() async {
-    try {
-      final songs = await widget.client.allSongs();
-      if (mounted) setState(() => _songs = songs);
-    } catch (_) {
-      if (mounted) setState(() => _songs = []);
-    }
   }
 
   Future<void> _pickFile() async {
@@ -297,8 +283,13 @@ class _CustomAudioPageState extends State<CustomAudioPage>
                     ? '${_trimSong!.artist}${_trimSong!.duration != null ? " · ${_mmss(_trimSong!.duration!.toDouble())}" : ""}'
                     : '从本地曲库选择（裁剪产物作为独立新曲入库，原曲保留）',
                 style: const TextStyle(fontSize: 12)),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _trimming ? null : _pickSong,
+            trailing: _loadingSongs
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: _trimming || _loadingSongs ? null : _pickSong,
           ),
         ),
         const SizedBox(height: 12),
@@ -377,6 +368,20 @@ class _CustomAudioPageState extends State<CustomAudioPage>
   }
 
   Future<void> _pickSong() async {
+    if (_songs == null) {
+      setState(() => _loadingSongs = true);
+      try {
+        final songs = await widget.client.allSongs();
+        if (songs.isNotEmpty) _songs = songs;
+      } catch (_) {
+        // Keep the picker retryable if the library is unavailable.
+      } finally {
+        if (mounted) setState(() => _loadingSongs = false);
+      }
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true || _tab.index != 1) {
+      return;
+    }
     final songs = _songs;
     if (songs == null || songs.isEmpty) {
       showAppToast(context, '曲库为空或未加载');
@@ -447,7 +452,7 @@ class _CustomAudioPageState extends State<CustomAudioPage>
         ),
       ),
     );
-    if (picked != null) {
+    if (mounted && picked != null) {
       setState(() {
         _trimSong = picked;
         // 时长已知时预填终点=曲长
