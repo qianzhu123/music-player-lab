@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.72",
-  "versionCode": 94,
-  "apk": "mini-player-2.9.72+94.apk",
-  "notes": "Show the cached library before refreshing, defer trim song loading until requested, and reuse the wallpaper across page redraws."
+  "versionName": "2.9.73",
+  "versionCode": 95,
+  "apk": "mini-player-2.9.73+95.apk",
+  "notes": "Smooth local library and custom audio navigation, defer cover lookups, and decode large offline libraries off the UI thread."
 }
