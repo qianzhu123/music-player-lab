@@ -34,6 +34,8 @@ import provider_jay  # noqa: E402  (Jay Chou catalog via ctfile, v2.9.31)
 import qr_login as qrl  # noqa: E402  (QR scan login for netease MUSIC_U)
 
 LIB = ROOT / "library"
+# v2.9.74: word-level lyrics sidecars (netease yrc), same stem as the mp3
+YRC_DIR = LIB / ".yrc"
 TRASH_LIB = ROOT / "library_trash"  # 回收目录（不在 Navidrome 音乐目录内，扫描不可见）
 TRASH_META = ROOT / "temp" / "song_trash.json"
 ORDER_FILE = ROOT / "temp" / "server_order.json"
@@ -110,6 +112,27 @@ def _nav_songs() -> list[dict]:
 def _sanitize(name: str) -> str:
     """与 ingest.sanitize 一致：Windows 文件名非法字符替换为下划线。"""
     return re.sub(r'[<>:"/\\|?*]', "_", name).strip()
+
+
+def _fetch_yrc_sidecar(title: str, artist: str, netease_id: str) -> bool:
+    """v2.9.74: fetch word-level yrc from netease (eapi) and save the sidecar.
+    Returns True when a non-empty yrc was written. Sanitized names expected.
+    """
+    if not (title and artist and netease_id):
+        return False
+    try:
+        from provider_eapi import eapi_yrc
+        raw = eapi_yrc(netease_id)
+    except Exception:
+        return False
+    if not raw:
+        return False
+    try:
+        YRC_DIR.mkdir(parents=True, exist_ok=True)
+        (YRC_DIR / f"{artist} - {title}.yrc").write_text(raw, encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def _delete_song(sid: str) -> tuple[bool, str]:
@@ -1019,6 +1042,48 @@ def qq_playlist_tracks(pid: str, dirid: str = "0") -> list[dict]:
     return out
 
 
+def _netease_id_for(title: str, artist: str) -> str:
+    """v2.9.74: find the netease song id for a saved track (yrc lookup needs one).
+    Searches netease and returns the first identity-matched row's id, else ''.
+    """
+    try:
+        from provider_netease import netease_search
+        rows = netease_search(f"{title} {artist}".strip(), 10)
+    except Exception:
+        return ""
+    for row in rows:
+        if _same_track({"title": title, "artist": artist}, row):
+            return str(row["id"])
+    return ""
+
+
+def _maybe_fetch_yrc(key: str, source: str, candidate: dict, pick: dict) -> None:
+    """v2.9.74: after a successful download, try to fetch word-level yrc lyrics
+    (netease eapi) and save the sidecar. Best-effort: any failure is silent —
+    the app falls back to line-level LRC when no sidecar exists. gdstudio/eapi
+    ids ARE netease ids; other sources need an id lookup first.
+    """
+    try:
+        title = candidate.get("title") or pick.get("title") or ""
+        artist = candidate.get("artist") or pick.get("artist") or ""
+        if source in ("gdstudio", "eapi", "netease"):
+            nid = str(candidate.get("id") or "")
+        else:
+            nid = _netease_id_for(title, artist)
+        if not nid:
+            return
+        # strip version qualifiers from the pick title when the source title
+        # differs (sidecar must match the mp3 filename stem)
+        stem_title = _sanitize((candidate.get("title") or pick.get("title") or "").strip())
+        stem_artist = _sanitize(artist)
+        if not stem_title:
+            return
+        if _fetch_yrc_sidecar(stem_title, stem_artist, nid):
+            print(f"[job {key}] yrc saved: {stem_artist} - {stem_title}.yrc")
+    except Exception as error:
+        print(f"[job {key}] yrc fetch failed: {error}")
+
+
 def _download_via(provider: str, pick: dict, key: str):
     """Try the selected track, then use matching recordings from other sources."""
     def progress(done: int, total):
@@ -1066,6 +1131,7 @@ def _download_via(provider: str, pick: dict, key: str):
                     candidate, ingest.PROVIDERS[source], LIB, on_progress=progress)
             if dest:
                 print(f"[job {key}] saved via {source}: {dest.name}")
+                _maybe_fetch_yrc(key, source, candidate, pick)
                 return dest
         except Exception as error:
             print(f"[job {key}] {source} failed: {error}")
@@ -1505,6 +1571,54 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/history":
             # v2.9.34「最近下载」页：终态下载记录（done/failed + error）
             self._send(200, {"history": _load_history()[:50]})
+        elif u.path == "/yrc":
+            # v2.9.74 逐字歌词：按歌名+歌手查 library/.yrc/ 下同名 sidecar。
+            # /yrc?title=..&artist=.. -> {yrc: "<raw yrc>"} 或 {yrc: ""}（回退 LRC）。
+            # yrc 在下载时随 mp3 一起落盘（download_one / jay 除外——周氏目录无 yrc）。
+            title = _sanitize((q.get("title") or [""])[0])
+            artist = _sanitize((q.get("artist") or [""])[0])
+            text = ""
+            if title and artist:
+                p = YRC_DIR / f"{artist} - {title}.yrc"
+                try:
+                    if p.exists():
+                        text = p.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    text = ""
+            self._send(200, {"yrc": text})
+        elif u.path == "/yrc_batch":
+            # v2.9.74 补拉工具用：POST {items:[{title,artist,id?}]} -> 逐条查
+            # 网易 yrc（eapi）并落盘 sidecar。返回每条结果。也支持 GET 单条
+            # ?fetch=1&title=&artist=&netease_id= 直接补拉。
+            fetch = (q.get("fetch") or [""])[0]
+            if fetch:
+                title = _sanitize((q.get("title") or [""])[0])
+                artist = _sanitize((q.get("artist") or [""])[0])
+                nid = (q.get("netease_id") or [""])[0]
+                ok = bool(title and artist and nid and _fetch_yrc_sidecar(title, artist, nid))
+                self._send(200, {"ok": ok})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                body = {}
+            items = body.get("items") or []
+            results = []
+            for it in items[:50]:
+                t, a = sanitize(it.get("title") or ""), sanitize(it.get("artist") or "")
+                nid = str(it.get("netease_id") or "")
+                if not (t and a and nid):
+                    results.append({"title": t, "ok": False, "reason": "bad params"})
+                    continue
+                p = YRC_DIR / f"{a} - {t}.yrc"
+                if p.exists():
+                    results.append({"title": t, "ok": True, "reason": "exists"})
+                    continue
+                ok = _fetch_yrc_sidecar(t, a, nid)
+                results.append({"title": t, "ok": ok,
+                                "reason": "" if ok else "no yrc / fetch failed"})
+            self._send(200, {"results": results})
         elif u.path == "/suggestions":
             # 搜索联想（v2.9.34）：网易云 suggest 接口，歌名/歌手/专辑混合。
             # 周杰 -> 周杰伦（artists）/ 布拉格广场（songs, 含参与歌手）。

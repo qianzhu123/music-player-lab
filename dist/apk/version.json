@@ -1,6 +1,6 @@
 {
-  "versionName": "2.9.73",
-  "versionCode": 95,
-  "apk": "mini-player-2.9.73+95.apk",
-  "notes": "Smooth local library and custom audio navigation, defer cover lookups, and decode large offline libraries off the UI thread."
+  "versionName": "2.9.74",
+  "versionCode": 96,
+  "apk": "mini-player-2.9.74+96.apk",
+  "notes": "Word-level karaoke lyrics (netease yrc): each character lights up at its real timestamp; songs without yrc fall back to line-level LRC."
 }

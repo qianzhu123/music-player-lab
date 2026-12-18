@@ -9,6 +9,45 @@ String serverBase(String navidromeServer) {
   return '${u.scheme}://${u.host}:45332';
 }
 
+/// 逐字歌词单元（v2.9.74）：一个字/词 + 毫秒级起止。
+class YrcWord {
+  final int lineIndex; // 所属行（行高亮/滚动仍按行走）
+  final int startMs;
+  final int durMs;
+  final String text;
+  const YrcWord(this.lineIndex, this.startMs, this.durMs, this.text);
+}
+
+/// 解析网易 yrc 原文。
+/// 行头 "[start,dur]"（开头几行可能是 JSON 元数据行——作词/作曲，跳过），
+/// 字块 "(start,dur,0)字"。
+List<YrcWord> parseYrc(String raw) {
+  final out = <YrcWord>[];
+  final lineRe = RegExp(r'^\[(\d+),(\d+)\](.*)$');
+  final wordRe = RegExp(r'\((\d+),(\d+),\d+\)([^(]*)');
+  var lineIdx = 0;
+  for (final line in raw.split('\n')) {
+    final m = lineRe.firstMatch(line.trim());
+    if (m == null) continue; // JSON metadata lines and blanks
+    final content = m.group(3) ?? '';
+    // gather words of this line (strip trailing whitespace-only blocks)
+    final words = <YrcWord>[];
+    for (final wm in wordRe.allMatches(content)) {
+      final t = (wm.group(3) ?? '').replaceAll(RegExp(r'\s+$'), '');
+      if (t.isEmpty) continue;
+      words.add(YrcWord(lineIdx, int.parse(wm.group(1)!),
+          int.parse(wm.group(2)!), t));
+    }
+    out.addAll(words);
+    lineIdx++;
+  }
+  return out;
+}
+
+/// yrc 行文本（该行全部字拼接，用于行级渲染/无字级时的回退显示）。
+String yrcLineText(List<YrcWord> words, int lineIndex) =>
+    words.where((w) => w.lineIndex == lineIndex).map((w) => w.text).join();
+
 /// Subsonic API client for Navidrome.
 /// All calls are GET with u/p/v/c/f params; auth = user + plain password
 /// (Navidrome accepts plain p= on LAN, or token+salt MD5 — we use token+salt
@@ -359,6 +398,81 @@ class Subsonic {
     try {
       await _get('scrobble.view', {'id': id});
     } catch (_) {}
+  }
+
+  /// 逐字歌词（v2.9.74）：从下载服务 /yrc 端点拉网易 yrc（字级毫秒时间）。
+  /// [title]/[artist] 用于服务端定位 sidecar（library/.yrc/ 下同名文件）。
+  /// 返回 null = 没有逐字歌词（调用方回退行级 LRC）；空表也走回退。
+  /// SP 缓存同 lyrics()：拉到即存，离线可看。
+  Future<List<YrcWord>?> yrc(String songId, String title, String artist) async {
+    if (!online) {
+      // offline: read cache only
+      final cached = await _yrcFromCache(songId);
+      return (cached == null || cached.isEmpty) ? null : cached;
+    }
+    final sp = await SharedPreferences.getInstance();
+    try {
+      final base = serverBase(server);
+      final uri = Uri.parse('$base/yrc').replace(queryParameters: {
+        'title': title,
+        'artist': artist,
+      });
+      final r = await http
+          .get(uri)
+          .timeout(const Duration(seconds: 4));
+      if (r.statusCode != 200) return null;
+      final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      final raw = (j['yrc'] ?? '') as String;
+      if (raw.isEmpty) return null;
+      final words = parseYrc(raw);
+      if (words.isEmpty) return null;
+      // cache (bounded: keep map small by dropping old entries past 300 songs)
+      await (_lyricsWrite = _lyricsWrite.then((_) async {
+        try {
+          final m = jsonDecode(sp.getString('yrc_cache_json') ?? '{}')
+              as Map<String, dynamic>;
+          if (m.length > 300) {
+            final keys = m.keys.take(m.length - 300).toList();
+            for (final k in keys) {
+              m.remove(k);
+            }
+          }
+          m[songId] = words.map((w) => {
+                'l': w.lineIndex,
+                's': w.startMs,
+                'd': w.durMs,
+                't': w.text,
+              }).toList();
+          await sp.setString('yrc_cache_json', jsonEncode(m));
+        } catch (_) {}
+      }));
+      return words;
+    } catch (_) {
+      final cached = await _yrcFromCache(songId);
+      return (cached == null || cached.isEmpty) ? null : cached;
+    }
+  }
+
+  Future<List<YrcWord>?> _yrcFromCache(String songId) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final m = jsonDecode(sp.getString('yrc_cache_json') ?? '{}')
+          as Map<String, dynamic>;
+      final arr = m[songId] as List?;
+      if (arr == null) return null;
+      final words = arr
+          .whereType<Map<String, dynamic>>()
+          .map((w) => YrcWord(
+                w['l'] as int? ?? 0,
+                w['s'] as int? ?? 0,
+                w['d'] as int? ?? 0,
+                w['t'] as String? ?? '',
+              ))
+          .toList();
+      return words.isEmpty ? null : words;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 同步歌词（毫秒时间戳行）。无歌词/解析失败返回空表。

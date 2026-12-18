@@ -84,6 +84,26 @@ def _listen(sid, _content_id, _tone):
     return eapi_url(sid, 320000)
 
 
+def eapi_yrc(song_id: str | int) -> str:
+    """Word-level lyrics (yrc) via eapi lyric v1. Returns raw yrc payload or ''.
+
+    Format: one line per sentence, header meta lines are JSON objects,
+    timed lines look like "[24880,6780](24880,570,0)泪(25450,840,0)水..."
+    — line start ms + duration, then per-word (startMs,durMs,0) + char.
+    Coverage is spotty (label-dependent: JJ Lin has it, Jay Chou doesn't);
+    callers must fall back to line-level LRC when empty.
+    """
+    try:
+        d = _post("/api/song/lyric/v1",
+                  {"id": str(song_id), "cp": False, "lv": 0, "kv": 0,
+                   "tv": -1, "rv": -1, "yv": 1, "ytv": 0, "yrv": 0},
+                  "http://interface.music.163.com/eapi/song/lyric/v1")
+        y = d.get("yrc") or {}
+        return (y.get("lyric") if isinstance(y, dict) else y) or ""
+    except Exception:
+        return ""
+
+
 def _meta(pick: dict) -> dict:
     # 标题/歌手/专辑来自搜索结果；歌词复用 provider_netease 的 web 歌词接口
     meta = {

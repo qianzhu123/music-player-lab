@@ -39,6 +39,10 @@ class LyricsView extends StatefulWidget {
 
 class _LyricsViewState extends State<LyricsView> {
   List<LyricLine>? lines; // null = loading; [] = 无歌词
+  // v2.9.74: word-level yrc words (null = no yrc, fall back to line karaoke)
+  List<YrcWord>? _yrc;
+  // per-line index into _yrc: first word index of each line
+  List<int>? _yrcLineStarts;
   String? _loadedFor;
   StreamSubscription<Duration>? _posSub;
   // mediaItem 广播经 rxdart 转发，元素类型非空 MediaItem
@@ -109,6 +113,8 @@ class _LyricsViewState extends State<LyricsView> {
     if (id == null || id == _loadedFor) return;
     setState(() {
       lines = null;
+      _yrc = null;
+      _yrcLineStarts = null;
       _loadedFor = id;
       _curLine = -1;
       _idleLine = null;
@@ -126,6 +132,40 @@ class _LyricsViewState extends State<LyricsView> {
       result = [];
     }
     if (mounted && _loadedFor == id) setState(() => lines = result);
+    // v2.9.74: in parallel, try word-level yrc (title/artist from the media
+    // item locate the server-side sidecar). On success, rebuild with word
+    // timing; on miss keep line-level LRC rendering.
+    final mi = widget.handler.mediaItem.value;
+    if (mi != null && mi.title.isNotEmpty) {
+      try {
+        final words = await widget.client
+            .yrc(id, mi.title, mi.artist ?? '');
+        if (mounted && _loadedFor == id && words != null && words.isNotEmpty) {
+          setState(() {
+            _yrc = words;
+            // derive per-line display rows from yrc itself (line text = join
+            // of its words); replace lines with yrc-derived rows so scroll/
+            // seek use yrc line starts.
+            final byLine = <int, List<YrcWord>>{};
+            for (final w in words) {
+              (byLine[w.lineIndex] ??= []).add(w);
+            }
+            final lineIdxs = byLine.keys.toList()..sort();
+            _yrcLineStarts = [
+              for (final li in lineIdxs)
+                words.indexOf(byLine[li]!.first),
+            ];
+            lines = [
+              for (final li in lineIdxs)
+                LyricLine(
+                  byLine[li]!.first.startMs,
+                  byLine[li]!.map((w) => w.text).join(),
+                ),
+            ];
+          });
+        }
+      } catch (_) {}
+    }
     // v2.9.46：歌词加载完立即按当前位置定位一次（暂停态 positionStream
     // 不发事件，之前进来永远从头展示）。等一帧让 ListView 完成布局
     // （hasClients），否则首次 jumpTo 静默失败。
@@ -231,7 +271,7 @@ class _LyricsViewState extends State<LyricsView> {
       // 暂停态位置流不再发事件（天然静默）。无脑 setState 会把整个
       // ListView 以 20fps 全量重建（百行级列表=可感知卡顿，用户点单
       // 「点一下时间歌词会卡死」的成分之一）。
-      if (_curLine >= 0 && _karaokeFrac < 1.0) {
+      if (_curLine >= 0 && (_yrc != null || _karaokeFrac < 1.0)) {
         setState(() {});
       }
     }
@@ -324,15 +364,42 @@ class _LyricsViewState extends State<LyricsView> {
   /// 当前行字级进度 0.0~1.0（线性插值：行内均匀推进）。
   /// v2.9.54：与行查找同用提前 kLyricsLeadMs 的比对位置——填充和
   /// 行切换必须一致，否则切换早了、填充还慢半拍。
+  /// v2.9.74：yrc 逐字模式下不再走行级插值（渲染直接用每字的 startMs），
+  /// 这个 getter 仅在无 yrc 时被消费；但 _onPosition 的「继续刷新」闸门
+  /// 需要在 yrc 模式下也放行（每帧都有字在推进）。
   double get _karaokeFrac {
     final ls = lines;
     if (ls == null || _curLine < 0 || _curLine >= ls.length) return 0;
     if (!_lyricsSynced) return 0;
+    if (_yrc != null) return 0; // word-level mode: not consumed
     final line = ls[_curLine];
     final durMs = _lineDur(_curLine).inMilliseconds;
     if (durMs <= 0) return 1;
     final into = _lastPos.inMilliseconds - kLyricsLeadMs - line.startMs;
     return (into / durMs).clamp(0.0, 1.0);
+  }
+
+  /// v2.9.74: 当前渲染行 i（= lines 索引）对应的 yrc 字列表；无 yrc 或行号
+  /// 越界返回 null（走行级插值）。lines 在 yrc 模式下就是按 yrc 行构建的，
+  /// 索引一一对应。
+  List<YrcWord>? _yrcLine(int i) {
+    final words = _yrc;
+    if (words == null) return null;
+    final lineIdx = _yrcDisplayLineIndex(i);
+    if (lineIdx == null) return null;
+    return words.where((w) => w.lineIndex == lineIdx).toList();
+  }
+
+  /// lines[i] 是按 yrc 行序重建的（_load 里 lineIdxs 排序后逐行 push），
+  /// 第 i 行显示文本对应原始 yrc lineIndex = 第 i 个不同行号。直接从
+  /// _yrcLineStarts 反查：start 数组第 i 项的字.lineIndex 即原始行号。
+  int? _yrcDisplayLineIndex(int i) {
+    final starts = _yrcLineStarts;
+    final words = _yrc;
+    if (starts == null || words == null || i < 0 || i >= starts.length) {
+      return null;
+    }
+    return words[starts[i]].lineIndex;
   }
 
   static const double _lineH = 52.0;
@@ -434,16 +501,25 @@ class _LyricsViewState extends State<LyricsView> {
                   children: [
                     Expanded(
                       child: active
-                          // 当前行：单字平滑卡拉OK填充（永远跟真实播放
-                          // 位置，与选中态独立叠加；任何状态下持续刷新）
-                          ? _KaraokeText(
-                              text: ls[i].text,
-                              frac: _karaokeFrac,
-                              done: Colors.white,
-                              todo: Colors.white.withOpacity(0.35),
-                              fontSize: 18,
-                              bold: true,
-                            )
+                          // 当前行：卡拉OK填充。v2.9.74：有 yrc 时按每字真实
+                          // 时间逐字点亮（QQ 式）；否则行级线性插值填充。
+                          ? (_yrcLine(i) != null
+                              ? _KaraokeYrc(
+                                  words: _yrcLine(i)!,
+                                  posMs: _lastPos.inMilliseconds - kLyricsLeadMs,
+                                  done: Colors.white,
+                                  todo: Colors.white.withOpacity(0.35),
+                                  fontSize: 18,
+                                  bold: true,
+                                )
+                              : _KaraokeText(
+                                  text: ls[i].text,
+                                  frac: _karaokeFrac,
+                                  done: Colors.white,
+                                  todo: Colors.white.withOpacity(0.35),
+                                  fontSize: 18,
+                                  bold: true,
+                                ))
                           : Text(
                               ls[i].text,
                               maxLines: 1,
@@ -590,6 +666,151 @@ class _KaraokeText extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// 逐字卡拉OK（v2.9.74）：每个字有真实毫秒起止（网易 yrc），按播放位置
+/// 独立点亮。与 _KaraokeText 的区别：不再按整行线性插值——
+/// 「唱完整句但加粗还差小半句」的根因（间奏时间摊进行内插值）被根除。
+/// 渲染结构同 _KaraokeText（两层文本 + ShaderMask 扫描），但填充宽度按
+/// 「已唱完的字的累计宽度 + 当前字内插值」计算：先 TextPainter 量每个字
+/// 的前缀宽度，再取 posMs 落在哪个字，字内按 (posMs-start)/dur 平滑。
+class _KaraokeYrc extends StatelessWidget {
+  final List<YrcWord> words;
+  final int posMs;
+  final Color done;
+  final Color todo;
+  final double fontSize;
+  final bool bold;
+  const _KaraokeYrc({
+    required this.words,
+    required this.posMs,
+    required this.done,
+    required this.todo,
+    required this.fontSize,
+    required this.bold,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = words.map((w) => w.text).join();
+    final baseStyle = TextStyle(
+      fontSize: fontSize,
+      fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+      color: todo,
+    );
+    final doneStyle = baseStyle.copyWith(color: done);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tp = TextPainter(
+          text: TextSpan(text: text, style: baseStyle),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+        final naturalW = tp.size.width;
+        // per-word prefix widths (cumulative char offsets). Use
+        // getBoxesForRange for precision; fallback: proportional split.
+        final prefix = <double>[];
+        var acc = 0.0;
+        for (var i = 0; i < words.length; i++) {
+          prefix.add(acc);
+          acc += _wordWidth(tp, text, words, i);
+        }
+        tp.dispose();
+        final availW = constraints.maxWidth;
+        final scale = naturalW > availW ? availW / naturalW : 1.0;
+        final displayW = naturalW * scale;
+        // find current word: last word with startMs <= posMs
+        var cur = -1;
+        for (var i = 0; i < words.length; i++) {
+          if (words[i].startMs <= posMs) cur = i;
+        }
+        double fillW;
+        if (cur < 0) {
+          fillW = 0;
+        } else {
+          final w = words[cur];
+          final wordDur = w.durMs > 0 ? w.durMs : 1;
+          final frac =
+              ((posMs - w.startMs) / wordDur).clamp(0.0, 1.0);
+          final wordW =
+              (cur + 1 < words.length ? prefix[cur + 1] : naturalW) -
+                  prefix[cur];
+          fillW = prefix[cur] + wordW * frac;
+        }
+        fillW = (fillW * scale).clamp(0.0, displayW);
+        const feather = 14.0;
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: displayW,
+            height: fontSize * 1.4,
+            child: Stack(
+              alignment: Alignment.topLeft,
+              children: [
+                Positioned.fill(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(text, maxLines: 1, style: baseStyle),
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: ShaderMask(
+                    shaderCallback: (bounds) => LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: const [
+                        Color(0xFFFFFFFF),
+                        Color(0xFFFFFFFF),
+                        Color(0x00000000),
+                      ],
+                      stops: [
+                        0.0,
+                        (fillW / bounds.width).clamp(0.0, 1.0),
+                        ((fillW + feather) / bounds.width).clamp(0.0, 1.0),
+                      ],
+                    ).createShader(bounds),
+                    blendMode: BlendMode.dstIn,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(text, maxLines: 1, style: doneStyle),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Width of word i in the laid-out text. Words are concatenated without
+  /// separators; measure each word's box via getBoxesForRange on its char
+  /// range (max 2 boxes: surrogate pairs won't occur for CJK).
+  double _wordWidth(TextPainter tp, String text, List<YrcWord> words, int i) {
+    var start = 0;
+    for (var k = 0; k < i; k++) {
+      start += words[k].text.length;
+    }
+    final end = start + words[i].text.length;
+    if (end > text.length) return 0;
+    final boxes = tp.getBoxesForSelection(TextSelection(
+      baseOffset: start,
+      extentOffset: end,
+    ));
+    if (boxes.isEmpty) return 0;
+    final left = boxes.first.left;
+    final right = boxes.last.right;
+    return (right - left).clamp(0.0, double.infinity);
   }
 }
 
