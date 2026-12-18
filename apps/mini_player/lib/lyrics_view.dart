@@ -66,6 +66,11 @@ class _LyricsViewState extends State<LyricsView> {
   /// 再偏差可按歌微调（无字级时间戳的 LRC 格式上限，非 bug）。
   static const int kLyricsLeadMs = 800;
 
+  /// v2.9.74：yrc 逐字时间戳本身是准的（来自官方逐字轴），800ms 提前量
+  /// 只对行级 LRC 的滞后时间戳有意义——yrc 模式下行查找与字级渲染都用 0，
+  /// 否则会整体提前 0.8s 点亮。
+  int get _leadMs => _yrc != null ? 0 : kLyricsLeadMs;
+
   @override
   void initState() {
     super.initState();
@@ -241,7 +246,7 @@ class _LyricsViewState extends State<LyricsView> {
     }
     // v2.9.57：纯文本歌词（无时间戳）不参与行查找/跟滚/卡拉OK。
     if (!_lyricsSynced) return;
-    final ms = pos.inMilliseconds - kLyricsLeadMs;
+    final ms = pos.inMilliseconds - _leadMs;
     int lo = 0, hi = ls.length - 1, found = -1;
     while (lo <= hi) {
       final mid = (lo + hi) >> 1;
@@ -506,7 +511,7 @@ class _LyricsViewState extends State<LyricsView> {
                           ? (_yrcLine(i) != null
                               ? _KaraokeYrc(
                                   words: _yrcLine(i)!,
-                                  posMs: _lastPos.inMilliseconds - kLyricsLeadMs,
+                                  posMs: _lastPos.inMilliseconds - _leadMs,
                                   done: Colors.white,
                                   todo: Colors.white.withOpacity(0.35),
                                   fontSize: 18,
