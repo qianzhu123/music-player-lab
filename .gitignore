@@ -35,3 +35,8 @@ temp/download_server.log
 temp/_sf.json
 temp/_sf2.json
 jay_cache/
+
+# v2.9.75: never publish credentials / personal data / decompiled artifacts
+temp/qq_music_cred.json
+temp/stats/
+re-lab/
