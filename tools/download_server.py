@@ -336,13 +336,50 @@ def _ffmpeg_trim(src: Path, dest: Path, start: float, end: float) -> tuple[bool,
 
 
 def _trigger_scan() -> None:
-    """入库后触发 Navidrome 扫描（Scanner.ScheduleMinutes=0 全手动）。"""
-    try:
-        server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
-        q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
-                                    "c": "web_admin", "f": "json"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """Trigger a Navidrome scan after ingest (Scanner.ScheduleMinutes=0, all
+    manual). v2.9.75: verify getScanStatus afterwards - the scanner
+    subprocess can die silently (0xc0000142, incident 2026-12-18..12-22:
+    files landed on disk but never entered the library while the app still
+    showed success). On scan error restart Navidrome (scheduled task) and
+    rescan once."""
+    server = os.environ.get("NAVDROME_URL") or "http://192.168.43.30:4533"
+    q = urllib.parse.urlencode({"u": "admin", "p": "admin123", "v": "1.16.1",
+                                "c": "web_admin", "f": "json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _scan_once() -> dict:
         opener.open(f"{server}/rest/startScan.view?{q}", timeout=15).read()
+        # scan is async - poll until it settles (max ~30s)
+        for _ in range(15):
+            time.sleep(2)
+            d = json.loads(opener.open(
+                f"{server}/rest/getScanStatus.view?{q}", timeout=15).read())
+            st = d.get("subsonic-response", {}).get("scanStatus", {})
+            if not st.get("scanning"):
+                return st
+        return {}
+
+    try:
+        st = _scan_once()
+        if st.get("error"):
+            print(f"[scan] scanner subprocess broken: {st['error'][:120]}")
+            print("[scan] restarting Navidrome via scheduled task")
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-Command",
+                 "Stop-Process -Name navidrome -Force -ErrorAction SilentlyContinue; "
+                 "Start-Sleep 2; Start-ScheduledTask -TaskName 'MusicPlayerLab-Navidrome'"],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            # wait for the server to come back up
+            for _ in range(30):
+                time.sleep(2)
+                try:
+                    opener.open(f"{server}/rest/ping.view?{q}", timeout=5).read()
+                    break
+                except Exception:
+                    pass
+            st = _scan_once()
+            print(f"[scan] post-restart: error={bool(st.get('error'))} "
+                  f"count={st.get('count')}")
     except Exception as e:
         print(f"[scan] trigger failed: {e}")
 
