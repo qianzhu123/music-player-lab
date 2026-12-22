@@ -6,7 +6,9 @@ VIP-only originals may return an empty url — caller must fall back.
 from __future__ import annotations
 
 import re
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -17,21 +19,64 @@ API = "https://music-api.gdstudio.xyz/api.php"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
+# v2.9.75 circuit breaker: when the aggregator site is down (HTTP 5xx, like
+# the 2026-12-22 521 outage), stop hammering it - every search/download paid
+# ~6s of retries. After 2 consecutive hard failures, skip all gd calls for
+# 10 minutes and fail fast instead.
+_break_until = 0.0
+_break_fails = 0
+_break_lock = threading.Lock()
+_BREAK_THRESHOLD = 2
+_BREAK_COOLDOWN = 600.0
+
+
+def _breaker_open() -> bool:
+    with _break_lock:
+        return time.time() < _break_until
+
+
+def _breaker_record(ok: bool) -> None:
+    global _break_until, _break_fails
+    with _break_lock:
+        if ok:
+            _break_fails = 0
+            return
+        _break_fails += 1
+        if _break_fails >= _BREAK_THRESHOLD:
+            _break_until = time.time() + _BREAK_COOLDOWN
+            _break_fails = 0
+
 
 def _get(params: dict, timeout: int = 25, tries: int = 4):
-    """聚合 API 偶发 SSL EOF（实测 ~30% 请求被掐断，GFW/链路抖动）——
-    统一在此重试，间隔递增；4 次全挂才抛给上层。"""
+    """Call the aggregator API with incremental retries (transient SSL EOF /
+    connection cuts hit ~30% of requests). 4 failed tries raise to the caller.
+    v2.9.75: circuit breaker - on a site-wide outage (5xx) 2 consecutive
+    failures open a 10-minute cooldown during which calls fail fast instead
+    of stalling every search/download with 4 retry rounds."""
+    if _breaker_open():
+        raise RuntimeError("gdstudio circuit open (site down recently)")
     url = API + "?" + urllib.parse.urlencode(params)
     last: Exception | None = None
+    hard_down = False
     for i in range(tries):
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return _json.loads(r.read().decode("utf-8", "replace"))
+                body = _json.loads(r.read().decode("utf-8", "replace"))
+                _breaker_record(True)
+                return body
+        except urllib.error.HTTPError as e:  # noqa: BLE001
+            last = e
+            if e.code >= 500:  # origin/site down, retrying will not help
+                hard_down = True
+                break
+            if i < tries - 1:
+                time.sleep(0.6 * (i + 1))
         except Exception as e:  # noqa: BLE001 - retry any transient net error
             last = e
             if i < tries - 1:
                 time.sleep(0.6 * (i + 1))
+    _breaker_record(not hard_down)
     raise last  # type: ignore[misc]
 
 

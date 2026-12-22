@@ -1084,6 +1084,51 @@ def _maybe_fetch_yrc(key: str, source: str, candidate: dict, pick: dict) -> None
         print(f"[job {key}] yrc fetch failed: {error}")
 
 
+def _qq_download_fallback(pick: dict, key: str, progress) -> Path | None:
+    """v2.9.75: last-resort download via the logged-in QQ Music account.
+    Resolves a direct 128k URL for an exact same-track QQ row (search by
+    "title artist"). Covers VIP/unavailable songs when gdstudio is down and
+    netease only serves a 30s trial. Returns dest path or None. Best-effort."""
+    try:
+        from provider_qq import qq_search
+        rows = qq_search(f"{pick['title']} {pick['artist']}".strip(), 20)
+        matches = [t for t in rows if _same_track(pick, t)]
+        if not matches:
+            return None
+        candidate = max(matches, key=lambda t: _quality_score(
+            f"{pick['title']} {pick['artist']}".strip(), t))
+        p = qq_preview(str(candidate["id"]))
+        url = p.get("url")
+        if not url:
+            return None
+        # qq search titles carry <em> highlight markup from the engine -
+        # strip it so the filename and ID3 tags are clean
+        strip = lambda s: re.sub(r"</?em>", "", s or "").strip()
+        meta = {"title": strip(candidate.get("title")) or pick["title"],
+                "artist": strip(candidate.get("artist")) or pick["artist"]}
+        title = _sanitize(meta["title"])
+        artist = _sanitize(meta["artist"])
+        dest = LIB / f"{artist} - {title}.mp3"
+        if dest.exists():
+            return dest
+        size = ingest.http_download(url, dest, on_progress=progress)
+        if size:
+            # embed clean ID3 tags (download_one does this for other sources;
+            # qq titles carry <em> markup so write clean values here)
+            try:
+                from tagger import write_tags
+                write_tags(dest, {"title": meta["title"],
+                                  "artist": meta["artist"]})
+            except Exception as tag_error:
+                print(f"[job {key}] tag embed failed: {tag_error}")
+            _maybe_fetch_yrc(key, "qq", candidate, pick)
+            print(f"[job {key}] saved via qq-fallback: {dest.name}")
+            return dest
+    except Exception as error:
+        print(f"[job {key}] qq fallback failed: {error}")
+    return None
+
+
 def _download_via(provider: str, pick: dict, key: str):
     """Try the selected track, then use matching recordings from other sources."""
     def progress(done: int, total):
@@ -1138,6 +1183,12 @@ def _download_via(provider: str, pick: dict, key: str):
         if source == "jay":
             with _lock:
                 _jobs[key]["error"] = "\u5468\u6770\u4f26\u97f3\u6e90\u5e93\u6682\u65f6\u65e0\u6cd5\u83b7\u53d6\u8fd9\u9996\u6b4c\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"
+    # v2.9.75: all sources exhausted — try the logged-in QQ account as a
+    # final fallback (resolves 128k direct URLs for rows the aggregator
+    # chain cannot serve, e.g. when gdstudio is down and netease is VIP-only).
+    dest = _qq_download_fallback(pick, key, progress)
+    if dest:
+        return dest
     return None
 
 
