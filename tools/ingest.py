@@ -30,9 +30,9 @@ UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120
 UA_MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
 
 
-def http_json(url: str, headers: dict) -> dict | list:
+def http_json(url: str, headers: dict, timeout: int = 20) -> dict | list:
     req = urllib.request.Request(url, headers=headers)
-    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
 
 
 def _looks_like_audio(body: bytes) -> bool:
@@ -119,7 +119,8 @@ def migu_search(keyword: str, limit: int = 10) -> list[dict]:
         f"?&isCopyright=0&isCorrect=0&text={q}&pageNo=1"
         '&searchSwitch={"song":1}'
     )
-    d = http_json(url, {"User-Agent": UA_MOBILE, "Referer": "https://m.music.migu.cn/"})
+    d = http_json(url, {"User-Agent": UA_MOBILE, "Referer": "https://m.music.migu.cn/"},
+                  timeout=8)
     out = []
     for s in d.get("songResultData", {}).get("result", [])[:limit]:
         out.append(

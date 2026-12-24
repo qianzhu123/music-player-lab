@@ -69,6 +69,10 @@ def _get(params: dict, timeout: int = 25, tries: int = 4):
             last = e
             if e.code >= 500:  # origin/site down, retrying will not help
                 hard_down = True
+                # v2.9.76: a 5xx is site-wide - open the breaker immediately
+                # (incident 2026-12-24: cold breaker + 4-try ladder stalled
+                # every search ~15s and blew the app's 20s search timeout)
+                _breaker_record(False)
                 break
             if i < tries - 1:
                 time.sleep(0.6 * (i + 1))
@@ -76,7 +80,8 @@ def _get(params: dict, timeout: int = 25, tries: int = 4):
             last = e
             if i < tries - 1:
                 time.sleep(0.6 * (i + 1))
-    _breaker_record(not hard_down)
+    if not hard_down:
+        _breaker_record(False)
     raise last  # type: ignore[misc]
 
 

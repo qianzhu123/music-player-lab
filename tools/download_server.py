@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +29,55 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+
+# ---- crash-proof logging (v2.9.76) -------------------------------------
+# Incident 2026-12-24: an instance launched with a dead console makes every
+# print() raise OSError, which killed the job thread between "file saved" and
+# "record done" -> app showed failed while the mp3 was fully on disk. A print
+# must NEVER be able to kill a thread.
+_LOG_FILE = ROOT / "temp" / "dl_server_live.log"
+_LOG_LOCK = threading.Lock()
+_LOG_MAX = 2 * 1024 * 1024  # 2 MB, rotated by truncation
+
+
+def log(*parts) -> None:
+    """Thread-safe, never-raising log: appends to temp/dl_server_live.log and
+    best-effort print(). stdout failures are swallowed unconditionally."""
+    line = time.strftime("%m-%d %H:%M:%S ") + " ".join(str(p) for p in parts)
+    try:
+        with _LOG_LOCK:
+            try:
+                if _LOG_FILE.exists() and _LOG_FILE.stat().st_size > _LOG_MAX:
+                    data = _LOG_FILE.read_bytes()[-_LOG_MAX // 2:]
+                    _LOG_FILE.write_bytes(data)
+            except Exception:
+                pass
+            with _LOG_FILE.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+
+
+# Redirect the whole process so stray prints (libraries included) cannot kill
+# anything either: give stdout/stderr a file even when launched windowless.
+def _redirect_stdio() -> None:
+    """Text-mode redirect: binary stdout would make every bare print() in
+    library code raise TypeError (bytes-like required) - incident same day."""
+    try:
+        _LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        fh = _LOG_FILE.open("a", encoding="utf-8", errors="replace", buffering=1)
+        sys.stdout = fh
+        sys.stderr = fh
+    except Exception:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            pass
 
 import ingest  # noqa: E402  (reuse search/download/tag pipeline)
 import provider_jay  # noqa: E402  (Jay Chou catalog via ctfile, v2.9.31)
@@ -362,8 +412,8 @@ def _trigger_scan() -> None:
     try:
         st = _scan_once()
         if st.get("error"):
-            print(f"[scan] scanner subprocess broken: {st['error'][:120]}")
-            print("[scan] restarting Navidrome via scheduled task")
+            log(f"[scan] scanner subprocess broken: {st['error'][:120]}")
+            log("[scan] restarting Navidrome via scheduled task")
             subprocess.Popen(
                 ["powershell", "-NoProfile", "-Command",
                  "Stop-Process -Name navidrome -Force -ErrorAction SilentlyContinue; "
@@ -378,10 +428,10 @@ def _trigger_scan() -> None:
                 except Exception:
                     pass
             st = _scan_once()
-            print(f"[scan] post-restart: error={bool(st.get('error'))} "
+            log(f"[scan] post-restart: error={bool(st.get('error'))} "
                   f"count={st.get('count')}")
     except Exception as e:
-        print(f"[scan] trigger failed: {e}")
+        log(f"[scan] trigger failed: {e}")
 
 
 def _handle_upload_audio(q: dict, body: bytes) -> tuple[int, dict]:
@@ -415,7 +465,7 @@ def _handle_upload_audio(q: dict, body: bytes) -> tuple[int, dict]:
         from tagger import write_tags
         write_tags(dest, {"title": title, "artist": artist, "album": album})
     except Exception as e:
-        print(f"[upload] tag failed: {e}")
+        log(f"[upload] tag failed: {e}")
     _trigger_scan()
     return 200, {"ok": True, "file": dest.name, "duration": round(dur, 1)}
 
@@ -476,7 +526,7 @@ def _handle_trim_audio(body: dict) -> tuple[int, dict]:
         write_tags(dest, {"title": title, "artist": artist,
                           "album": song.get("album", "") or "片段"})
     except Exception as e:
-        print(f"[trim] tag failed: {e}")
+        log(f"[trim] tag failed: {e}")
     _trigger_scan()
     return 200, {"ok": True, "file": dest.name,
                  "duration": round(_ffprobe_duration(dest) or 0, 1)}
@@ -914,6 +964,53 @@ def _qq_client_new():
     return c
 
 
+# v2.9.76: silent credential refresh - NOT on every client build (each refresh
+# burns a login-device slot; "登录设备超限" observed after a few refreshes in
+# a day). Only refresh when a call actually fails with CredentialExpiredError,
+# then retry the call once with the renewed credential.
+_qq_refresh_lock = threading.Lock()
+
+
+def _qq_with_refresh(call):
+    """Run call(client) with the stored credential; on credential-expiry,
+    silently refresh once and retry. Raises the original error otherwise."""
+    c = _qq_client_new()
+    try:
+        return _qq_run(call(c))
+    except Exception as e:
+        if "凭证已过期" not in str(e) and "expired" not in type(e).__name__.lower():
+            raise
+        with _qq_refresh_lock:
+            cred = _qq_credential()
+            if cred is None:
+                raise
+            try:
+                from qqmusic_api import Client as _C
+                from qqmusic_api.modules.login import LoginApi
+                fresh = _qq_run(LoginApi(_C()).refresh_credential(cred))
+                _qq_save_credential(fresh)
+                log("[qq] credential refreshed silently")
+            except Exception as refresh_error:
+                log(f"[qq] credential refresh failed: {refresh_error}")
+                raise
+        c2 = _qq_client_new()
+        return _qq_run(call(c2))
+
+
+def _qq_save_credential(cred) -> None:
+    """Persist a refreshed credential back to the cred file (merge fields)."""
+    try:
+        data = json.loads(QQ_CRED_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    for k, v in (cred.__dict__ if hasattr(cred, "__dict__") else {}).items():
+        if v is not None:
+            data[k] = v
+    QQ_CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    QQ_CRED_FILE.write_text(
+        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def qq_qr_start() -> dict:
     """生成 QQ 登录二维码（PNG bytes base64），开始轮询。"""
     import base64
@@ -1005,11 +1102,14 @@ def qq_phone_login(phone: str, auth_code: str) -> dict:
 def qq_preview(mid: str) -> dict:
     """QQ 歌曲试听直链（须已登录；128k 免费曲基本都能解）。
 
-    注意：get_song_urls 返回 CgiRequest（非 coroutine），须 client.execute()。"""
-    c = _qq_client_new()
+    注意：get_song_urls 返回 CgiRequest（非 coroutine），须 client.execute()。
+    v2.9.76: credential 过期时静默刷新一次并重试（设备位有限，平时不刷新）。"""
     from qqmusic_api.modules.song import SongFileInfo, SongFileType
     fi = SongFileInfo(mid=mid)
-    r = _qq_run(c.execute(c.song.get_song_urls([fi], SongFileType.MP3_128)))
+
+    def _call(c):
+        return c.execute(c.song.get_song_urls([fi], SongFileType.MP3_128))
+    r = _qq_with_refresh(_call)
     # GetSongUrlsResponse.data: list[UrlinfoItem{mid, purl, vkey, ...}]
     for item in (getattr(r, "data", None) or []):
         purl = getattr(item, "purl", "") or ""
@@ -1116,9 +1216,9 @@ def _maybe_fetch_yrc(key: str, source: str, candidate: dict, pick: dict) -> None
         if not stem_title:
             return
         if _fetch_yrc_sidecar(stem_title, stem_artist, nid):
-            print(f"[job {key}] yrc saved: {stem_artist} - {stem_title}.yrc")
+            log(f"[job {key}] yrc saved: {stem_artist} - {stem_title}.yrc")
     except Exception as error:
-        print(f"[job {key}] yrc fetch failed: {error}")
+        log(f"[job {key}] yrc fetch failed: {error}")
 
 
 def _qq_download_fallback(pick: dict, key: str, progress) -> Path | None:
@@ -1157,12 +1257,12 @@ def _qq_download_fallback(pick: dict, key: str, progress) -> Path | None:
                 write_tags(dest, {"title": meta["title"],
                                   "artist": meta["artist"]})
             except Exception as tag_error:
-                print(f"[job {key}] tag embed failed: {tag_error}")
+                log(f"[job {key}] tag embed failed: {tag_error}")
             _maybe_fetch_yrc(key, "qq", candidate, pick)
-            print(f"[job {key}] saved via qq-fallback: {dest.name}")
+            log(f"[job {key}] saved via qq-fallback: {dest.name}")
             return dest
     except Exception as error:
-        print(f"[job {key}] qq fallback failed: {error}")
+        log(f"[job {key}] qq fallback failed: {error}")
     return None
 
 
@@ -1212,11 +1312,11 @@ def _download_via(provider: str, pick: dict, key: str):
                 dest = ingest.download_one(
                     candidate, ingest.PROVIDERS[source], LIB, on_progress=progress)
             if dest:
-                print(f"[job {key}] saved via {source}: {dest.name}")
+                log(f"[job {key}] saved via {source}: {dest.name}")
                 _maybe_fetch_yrc(key, source, candidate, pick)
                 return dest
         except Exception as error:
-            print(f"[job {key}] {source} failed: {error}")
+            log(f"[job {key}] {source} failed: {error}")
         if source == "jay":
             with _lock:
                 _jobs[key]["error"] = "\u5468\u6770\u4f26\u97f3\u6e90\u5e93\u6682\u65f6\u65e0\u6cd5\u83b7\u53d6\u8fd9\u9996\u6b4c\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"
@@ -1231,25 +1331,54 @@ def _download_via(provider: str, pick: dict, key: str):
 
 def _run_download(provider: str, pick: dict, key: str):
     dest = None
+    error = None
     try:
         dest = _download_via(provider, pick, key)
         if dest:
-            _trigger_scan()
-    except Exception as error:
-        print(f"[job {key}] error: {error}")
+            # scan is a post-step; a scan failure must never turn a saved
+            # file into a failed download (incident 2026-12-24)
+            try:
+                _trigger_scan()
+            except Exception as scan_error:
+                log(f"[job {key}] scan failed (download kept): {scan_error}")
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        log(f"[job {key}] error: {error}\n" + traceback.format_exc())
         dest = None
     finally:
-        with _lock:
-            job = _jobs[key]
-            job["state"] = "done" if dest else "failed"
-            if dest:
-                job.pop("error", None)
-            elif not job.get("error"):
-                job["error"] = "未找到与所选歌曲匹配的可下载音源"
-            job.pop("dl", None)
-            job.pop("total", None)
-            _job_done_at[key] = time.time()
-            _job_touch.pop(key, None)
+        try:
+            # fail-safe: if the file is fully in the library, the download
+            # DID succeed no matter what went wrong afterwards
+            if not dest:
+                try:
+                    stem = _sanitize(f"{_jobs[key].get('artist','')} - {_jobs[key].get('title','')}")
+                    if (LIB / f"{stem}.mp3").exists():
+                        dest = LIB / f"{stem}.mp3"
+                        log(f"[job {key}] fail-safe: file already in library, marking done")
+                        # ensure the file actually enters the Navidrome catalog
+                        # (incident 2026-12-24: scanner 0xc0000142 left files
+                        # on disk for 9h, app showed checkmark via installed
+                        # flag while the song was unplayable)
+                        try:
+                            _trigger_scan()
+                        except Exception as scan_error:
+                            log(f"[job {key}] fail-safe scan failed: {scan_error}")
+                except Exception:
+                    pass
+            with _lock:
+                job = _jobs[key]
+                job["state"] = "done" if dest else "failed"
+                if dest:
+                    job.pop("error", None)
+                elif not job.get("error"):
+                    job["error"] = error or "未找到与所选歌曲匹配的可下载音源"
+                job.pop("dl", None)
+                job.pop("total", None)
+                _job_done_at[key] = time.time()
+                _job_touch.pop(key, None)
+                _record_history(key, dict(job))
+        except Exception:
+            log(f"[job {key}] finalize failed:\n" + traceback.format_exc())
 
 
 def _gc_jobs():
@@ -1263,13 +1392,31 @@ def _gc_jobs():
         for k in stale:
             _record_history(k, _jobs.pop(k))
             _job_done_at.pop(k, None)
-        # 僵尸 downloading 回收（v2.9.62）
+        # 僵尸 downloading 回收（v2.9.62；v2.9.76 落盘核验）
         for k, v in _jobs.items():
             if v["state"] == "downloading":
                 last = _job_touch.get(k)
                 if last is None or now - last > 300:
-                    v["state"] = "failed"
-                    v["error"] = "下载超时无进度（任务已回收，可重新提交）"
+                    # v2.9.76: check whether the file actually landed before
+                    # declaring failure (incident 2026-12-24: thread died
+                    # after saving, app showed failed)
+                    landed = False
+                    try:
+                        stem = _sanitize(f"{v.get('artist','')} - {v.get('title','')}")
+                        landed = (LIB / f"{stem}.mp3").exists()
+                    except Exception:
+                        pass
+                    if landed:
+                        v["state"] = "done"
+                        v.pop("error", None)
+                        log(f"[gc] {k}: timeout but file landed, marked done")
+                        try:
+                            _trigger_scan()
+                        except Exception:
+                            pass
+                    else:
+                        v["state"] = "failed"
+                        v["error"] = "下载超时无进度（任务已回收，可重新提交）"
                     v.pop("dl", None)
                     v.pop("total", None)
                     _job_done_at[k] = now
@@ -1566,14 +1713,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"error": "kw required"})
                 return
             out = []
-            for source in ("jay", "kuwo", "eapi", "migu", "netease", "gdstudio", "qq"):
+
+            def _search_source(source: str, keyword: str) -> list:
                 try:
                     if source == "jay":
-                        results = provider_jay.jay_search(kw, 8)
+                        results = provider_jay.jay_search(keyword, 8)
                         # 目录索引匹配的是纯歌名；kw 带歌手名时去噪再试一次
-                        if not results and "周杰伦" in kw:
+                        if not results and "周杰伦" in keyword:
                             results = provider_jay.jay_search(
-                                kw.replace("周杰伦", "").strip(), 8)
+                                keyword.replace("周杰伦", "").strip(), 8)
                     elif source == "qq":
                         # v2.9.55: QQ Music sign-free search as metadata layer
                         # (covers via albummid are the most reliable of all
@@ -1583,19 +1731,31 @@ class Handler(BaseHTTPRequestHandler):
                         # （正版第一个）——记下引擎原生 rank，最终排序时
                         # qq 行按原生顺序优先展示。
                         from provider_qq import qq_search
-                        results = qq_search(kw, 8)
+                        results = qq_search(keyword, 8)
                         for _i, _r in enumerate(results):
                             _r["_qq_rank"] = _i
                     else:
-                        results = ingest.PROVIDERS[source]["search"](kw, 8)
+                        results = ingest.PROVIDERS[source]["search"](keyword, 8)
+                    return results
                 except Exception as e:
-                    print(f"[search {source}] {e}")
-                    results = []
-                for r in results:
-                    r["dl"] = _job_key(source, str(r["id"])) in {
-                        k for k, v in _jobs.items() if v["state"] != "failed"}
-                    r["_score"] = _quality_score(kw, r)
-                    out.append(r)
+                    log(f"[search {source}] {e}")
+                    return []
+
+            # v2.9.76: search sources in parallel (incident 2026-12-24:
+            # serial gd 521 retry ladder ~15s + migu ~3s blew the app's
+            # 20s search timeout -> "搜索失败" on every query). Wall time
+            # now equals the slowest source instead of the sum.
+            from concurrent.futures import ThreadPoolExecutor
+            sources = ("jay", "kuwo", "eapi", "migu", "netease", "gdstudio", "qq")
+            with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+                futures = {pool.submit(_search_source, s, kw): s for s in sources}
+                for future in futures:
+                    source = futures[future]
+                    for r in future.result():
+                        r["dl"] = _job_key(source, str(r["id"])) in {
+                            k for k, v in _jobs.items() if v["state"] != "failed"}
+                        r["_score"] = _quality_score(kw, r)
+                        out.append(r)
             # v2.9.55: gdstudio rows ship pic_id only (per-row pic API is
             # ~0.6s). Response uses the sync cache immediately; a daemon
             # thread resolves the first 4 missing ids into the cache so the
@@ -1643,7 +1803,7 @@ class Handler(BaseHTTPRequestHandler):
                     title, artists = _track_identity(row)
                     row["installed"] = bool(title and artists and (title, artists) in have)
             except Exception as error:
-                print(f"[search installed-mark] {error}")
+                log(f"[search installed-mark] {error}")
             self._send(200, {"results": out})
         elif u.path == "/status":
             _gc_jobs()
@@ -1741,7 +1901,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not (x["text"] in seen_text or seen_text.add(x["text"]))][:10]
                 self._send(200, {"suggestions": sugg})
             except Exception as e:
-                print(f"[suggestions] {e}")
+                log(f"[suggestions] {e}")
                 self._send(200, {"suggestions": []})
         elif u.path == "/pic":
             # v2.9.60 封面代理：手机直连网易/QQ CDN 图片常失败（灰圆圈），
@@ -1774,7 +1934,7 @@ class Handler(BaseHTTPRequestHandler):
                             _pic_cache.clear()
                         _pic_cache[key] = (now, data, ctype)
                 except Exception as e:
-                    print(f"[pic] {e}")
+                    log(f"[pic] {e}")
                     self._send(502, {"error": "fetch failed"})
                     return
             self.send_response(200)
@@ -1927,7 +2087,7 @@ class Handler(BaseHTTPRequestHandler):
                         pick = {"provider": provider, "id": song_id,
                                 "contentId": "", "songId": song_id, **meta}
         except Exception as error:
-            print(f"[download lookup {provider}:{song_id}] {error}")
+            log(f"[download lookup {provider}:{song_id}] {error}")
             self._send(502, {"error": "暂时无法核对所选歌曲，请重试"})
             return
         if pick is None or (all(requested.values()) and not _same_track(requested, pick)):
@@ -2200,8 +2360,12 @@ function qrStart(){
 loadLib();
 </script></body></html>"""
 if __name__ == "__main__":
+    _redirect_stdio()
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     # 双实例互斥（2026-11-19 下载幻觉 2.0 事故）：Windows 默认 SO_REUSEADDR
     # 允许两个进程同时 LISTEN 同一端口，请求被随机分给新旧实例——旧实例没有
     # 扫描钩子/历史接口，出现「下载成功但曲库没有、最近下载查不到」的锁死。
@@ -2209,7 +2373,7 @@ if __name__ == "__main__":
     try:
         srv = ThreadingHTTPServer(("0.0.0.0", 45332), Handler)
     except OSError as e:
-        print(f"port 45332 already in use ({e}); another instance is running, exiting.")
+        log(f"port 45332 already in use ({e}); another instance is running, exiting.")
         sys.exit(0)
-    print(f"download server on 0.0.0.0:45332, library={LIB}")
+    log(f"download server on 0.0.0.0:45332, library={LIB}")
     srv.serve_forever()

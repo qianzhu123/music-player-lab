@@ -1,5 +1,47 @@
 [
  {
+  "key": "qq:001hUNRP0P8g7x",
+  "name": "认真的雪 - 薛之谦",
+  "state": "done",
+  "error": "",
+  "ts": 1798117901
+ },
+ {
+  "key": "eapi:1463165983",
+  "name": "天外来物 - 薛之谦",
+  "state": "done",
+  "error": "",
+  "ts": 1798094121
+ },
+ {
+  "key": "eapi:1463165983",
+  "name": "天外来物 - 薛之谦",
+  "state": "done",
+  "error": "",
+  "ts": 1798094030
+ },
+ {
+  "key": "qq:001hUNRP0P8g7x",
+  "name": "认真的雪 - 薛之谦",
+  "state": "failed",
+  "error": "未找到与所选歌曲匹配的可下载音源",
+  "ts": 1798089650
+ },
+ {
+  "key": "qq:0049IjmN1QqEWr",
+  "name": "Wonderful U (Demo Version) - AGA",
+  "state": "done",
+  "error": "",
+  "ts": 1797950465
+ },
+ {
+  "key": "qq:004Svz5S2BD8Ew",
+  "name": "Wonderful U - AGA",
+  "state": "done",
+  "error": "",
+  "ts": 1797950325
+ },
+ {
   "key": "netease:22673504",
   "name": "하루하루 - BIGBANG",
   "state": "done",
